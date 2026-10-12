@@ -5,6 +5,7 @@
 ## Rules (from the Dropbox SOP, tags dropped on purpose)
 - `SDH Project Photos > Client Name – Address > Project Type > Exterior | Aerial | Interior > category`
 - File names: `ClientName_ProjectType_Category_##` (see `src/names.js` for each category's short name)
+- Prints (high-quality versions): `SDH Project Photos > Prints > Client Name – Address > ...` same layout and same file names. Picking a folder with "print" in its path switches the tool to the Print version on its own; there is also a Version switch in the panel.
 - Construction photos: `SDH Project Photos > Unfinished Projects > <project folder>`, names unchanged for now
 - "Unknown" = set aside, nothing moves
 

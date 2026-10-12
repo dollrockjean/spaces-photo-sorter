@@ -13,7 +13,10 @@ export const config = {
   // Construction photos go here, inside the root folder.
   UNFINISHED_NAME: 'Unfinished Projects',
 
+  // High-quality print versions go here, inside the root folder, organized the same way.
+  PRINTS_NAME: 'Prints',
+
   // Folders in the root that are not client-house folders.
-  NOT_CLIENTS: ['Unfinished Projects', 'Pictures To Sort', 'ZIPS'],
+  NOT_CLIENTS: ['Unfinished Projects', 'Pictures To Sort', 'ZIPS', 'Prints'],
   NOT_CLIENT_PREFIX: 'PLACEHOLDER',
 };

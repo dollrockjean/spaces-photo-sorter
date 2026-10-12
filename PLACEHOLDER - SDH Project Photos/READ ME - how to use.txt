@@ -5,6 +5,10 @@ Copy this whole tree, then rename each "PLACEHOLDER - ..." folder.
 Finished homes:
   SDH Project Photos > Client Name – Address > Project Type > Exterior / Aerial / Interior > category
 
+High-quality print versions (same layout, one folder deeper):
+  Prints > Client Name – Address > Project Type > Exterior / Aerial / Interior > category
+  File names are the same as the standard version.
+
 Construction photos:
   Unfinished House Pictures > Client Name – Address
 

@@ -25,6 +25,7 @@ const state = {
   clientId: '',
   newName: '',
   newAddr: '',
+  version: 'web',
   type: PROJECT_TYPES[0],
   otherType: '',
   conId: '',
@@ -87,9 +88,11 @@ async function onSignIn() {
 
 async function loadLists() {
   const root = await state.be.listFolder(config.ROOT_FOLDER_ID);
-  state.clients = root.folders.filter(
-    (f) => !config.NOT_CLIENTS.includes(f.name) && !f.name.startsWith(config.NOT_CLIENT_PREFIX),
-  );
+  const isClient = (f) => !config.NOT_CLIENTS.includes(f.name) && !f.name.startsWith(config.NOT_CLIENT_PREFIX);
+  const names = new Set(root.folders.filter(isClient).map((f) => f.name));
+  const printsId = root.folders.find((f) => f.name === config.PRINTS_NAME)?.id;
+  if (printsId) (await state.be.listFolder(printsId)).folders.filter(isClient).forEach((f) => names.add(f.name));
+  state.clients = [...names].sort((a, b) => a.localeCompare(b));
   const unfinishedId = await state.be.findChild(config.ROOT_FOLDER_ID, config.UNFINISHED_NAME);
   state.targets = unfinishedId ? (await state.be.listFolder(unfinishedId)).folders : [];
 }
@@ -125,6 +128,7 @@ async function loadFolder() {
   }
   state.selected.clear();
   state.anchor = null;
+  state.version = state.cwd.some((c) => /print/i.test(c.name)) ? 'print' : 'web';
   renderCrumbs();
   renderGrid();
   syncAll();
@@ -166,7 +170,7 @@ function renderGrid() {
 function labelOf(a) {
   if (a.kind === 'unknown') return 'Unknown';
   if (a.kind === 'construction') return `Construction`;
-  return a.cat.folder;
+  return `${a.root ? 'Print · ' : ''}${a.cat.folder}`;
 }
 
 function updateCard(id) {
@@ -195,10 +199,17 @@ function renderPanel() {
   if (state.mode === 'finished') {
     body = `
       <div class="field">
+        <span class="lbl" id="verLbl">Version</span>
+        <div class="chips" role="group" aria-labelledby="verLbl">
+          <button type="button" data-version="web" aria-pressed="false">Standard</button>
+          <button type="button" data-version="print" aria-pressed="false">Print (high quality)</button>
+        </div>
+      </div>
+      <div class="field">
         <label for="clientSel">Client-house</label>
         <select id="clientSel">
           <option value="">Choose a client-house…</option>
-          ${state.clients.map((c) => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('')}
+          ${state.clients.map((c) => `<option value="${esc(c)}">${esc(c)}</option>`).join('')}
           <option value="${NEW}">New client-house…</option>
         </select>
       </div>
@@ -265,7 +276,7 @@ function clientFolder() {
   if (state.clientId === NEW) {
     return state.newName.trim() && state.newAddr.trim() ? clientFolderName(state.newName, state.newAddr) : null;
   }
-  return state.clients.find((c) => c.id === state.clientId)?.name || null;
+  return state.clientId || null;
 }
 
 function projectType() {
@@ -290,6 +301,7 @@ function syncPanel() {
   if (state.mode === 'finished') {
     $('#newClient').hidden = state.clientId !== NEW;
     $('#otherType').hidden = state.type !== 'Other';
+    document.querySelectorAll('[data-version]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.version === state.version)));
     document.querySelectorAll('[data-type]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.type === state.type)));
     const ready = !!clientFolder() && !!projectType();
     document.querySelectorAll('[data-folder]').forEach((b) => { b.disabled = !n || !ready; });
@@ -322,7 +334,7 @@ function renderReceipt() {
     const cf = clientFolder();
     const type = projectType();
     const hov = state.hoverCat;
-    const segs = [part(ROOT_NAME), cf ? part(cf) : gap('client-house')];
+    const segs = [part(ROOT_NAME), ...(state.version === 'print' ? [part(config.PRINTS_NAME)] : []), cf ? part(cf) : gap('client-house')];
     if (cf) segs.push(type ? part(type) : gap('project type'));
     if (cf && type) segs.push(hov ? part(hov.group) : gap('room'));
     if (cf && type && hov) segs.push(part(hov.cat.folder));
@@ -375,8 +387,8 @@ function onCategory(group, folder) {
   if (!cf || !type) return;
   stage({
     kind: 'finished',
+    root: state.version === 'print' ? config.PRINTS_NAME : null,
     clientFolder: cf,
-    clientId: state.clientId === NEW ? null : state.clientId,
     type,
     group,
     cat,
@@ -407,7 +419,7 @@ async function buildPlan() {
       items.push({ id: file.id, from: file.parent, oldName: file.name, newName: file.name, path: [config.UNFINISHED_NAME, a.target] });
       continue;
     }
-    const path = [a.clientFolder, a.type, a.group, a.cat.folder];
+    const path = [...(a.root ? [a.root] : []), a.clientFolder, a.type, a.group, a.cat.folder];
     const prefix = prefixFor(a.clientFolder, a.type, a.cat.token);
     const key = path.join('\u0001');
     const n = counters.get(key) ?? nextNumber(await dirNames(path), prefix);
@@ -593,6 +605,7 @@ function wire() {
     const t = e.target.closest('button');
     if (!t) return;
     if (t.dataset.mode) { state.mode = t.dataset.mode; state.hoverCat = null; renderPanel(); return; }
+    if (t.dataset.version) { state.version = t.dataset.version; syncPanel(); return; }
     if (t.dataset.type) { state.type = t.dataset.type; syncPanel(); return; }
     if (t.dataset.folder) { onCategory(t.dataset.group, t.dataset.folder); return; }
     if (t.id === 'conGo') { stage({ kind: 'construction', target: conTarget() }); return; }

@@ -26,6 +26,7 @@ export function createMockBackend() {
   const unfinished = addFolder(config.UNFINISHED_NAME, root);
   const toSort = addFolder('Pictures To Sort', root, config.START_FOLDER_ID);
   addFolder('ZIPS', root);
+  addFolder('Prints', root);
   addFolder('PLACEHOLDER - Client Name – Address', root);
 
   const jach = addFolder('Jachowicz – 123 Main St, Pullman MI', root);
@@ -45,6 +46,8 @@ export function createMockBackend() {
     addFile(`IMG_${4001 + i}.${i === 16 ? 'JPG' : 'jpg'}`, patrick, (i * 47) % 360);
   }
   addFile('DJI_0231.MP4', patrick, 200);
+  const pool = addFolder('Pool house - Print Photos', toSort);
+  for (let i = 0; i < 4; i += 1) addFile(`PRINT_${7001 + i}.jpg`, pool, 300 + i * 15);
   const ottawa = addFolder('2099 Ottawa Beach Road - Collection', toSort);
   for (let i = 0; i < 6; i += 1) addFile(`${rooms[i]}-${i + 1}.jpg`, ottawa, 120 + i * 20);
 
