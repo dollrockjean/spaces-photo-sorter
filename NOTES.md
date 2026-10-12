@@ -1,0 +1,27 @@
+# Spaces Photo Sorter
+
+**Goal:** a simple web page where Spaces staff pick a Google Drive photo folder, label photos by client-house, project type, and room, and the tool moves them into the SOP's folders and renames them.
+
+## Rules (from the Dropbox SOP, tags dropped on purpose)
+- `SDH Project Photos > Client Name – Address > Project Type > Exterior | Aerial | Interior > category`
+- File names: `ClientName_ProjectType_Category_##` (see `src/names.js` for each category's short name)
+- Construction photos: `SDH Project Photos > Unfinished Projects > <project folder>`, names unchanged for now
+- "Ask Tim" = set aside, nothing moves
+
+## Done
+- Naming logic and tests (`node --test test/names.test.mjs`, 6 pass)
+- Real Google Drive backend (`src/drive.js`), written but **not run against real Drive yet**
+- Demo backend (`src/mock.js`, open `index.html?demo=1`), used to test the whole flow in a browser: select, label, review, move, rename, number, undo
+- Placeholder folder tree for manual sorting: `PLACEHOLDER - SDH Project Photos/`
+
+## Next
+1. Google Cloud setup: OAuth client ID (Web), Drive API on, JavaScript origin = where the page is hosted. Paste the ID into `config.js`.
+2. Pick a host (GitHub Pages is the simplest) and add its address as an allowed origin.
+3. First real run on a small test folder, not the whole library.
+4. Add the editors as test users on the Google consent screen (unverified app, up to 100 users, sign-in lasts about a week).
+
+## Open problems / notes
+- Photos are still uploading to Drive from Dropbox, so run on finished folders first.
+- Thumbnails come from Drive's `thumbnailLink`. Not tried with real Drive yet. Videos may show a plain tile if Drive has no thumbnail.
+- Undo log lives in the browser (localStorage), so it is per person and per computer.
+- Test with: `python3 -m http.server 8765` then `http://127.0.0.1:8765/index.html?demo=1`

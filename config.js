@@ -1,0 +1,19 @@
+// Settings you may need to change. Nothing here is secret.
+export const config = {
+  // From Google Cloud Console (APIs & Services > Credentials > OAuth client ID > Web application).
+  // Leave empty until that is set up. The page then offers the demo instead of Google sign-in.
+  CLIENT_ID: '',
+
+  // "SDH Project Photos" in Drive.
+  ROOT_FOLDER_ID: '15hW6ZvxgX3vf-trquAI2CWtB-wH3xFmw',
+
+  // Folder the tool opens first: "Pictures To Sort".
+  START_FOLDER_ID: '1k0iYbiBgSEcG-V0A1MTnl9NKX5C36srG',
+
+  // Construction photos go here, inside the root folder.
+  UNFINISHED_NAME: 'Unfinished Projects',
+
+  // Folders in the root that are not client-house folders.
+  NOT_CLIENTS: ['Unfinished Projects', 'Pictures To Sort', 'ZIPS'],
+  NOT_CLIENT_PREFIX: 'PLACEHOLDER',
+};

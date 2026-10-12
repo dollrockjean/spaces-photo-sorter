@@ -1,0 +1,16 @@
+PLACEHOLDER FOLDER (manual use)
+
+Copy this whole tree, then rename each "PLACEHOLDER - ..." folder.
+
+Finished homes:
+  SDH Project Photos > Client Name – Address > Project Type > Exterior / Aerial / Interior > category
+
+Construction photos:
+  Unfinished House Pictures > Client Name – Address
+
+File names (rename as you sort):
+  ClientName_ProjectType_Category_##   e.g. Jachowicz_MainHouse_Kitchen_01.jpg
+  Ext = exterior, Int = interior, e.g. Jachowicz_MainHouse_ExtFrontEntrance_01.jpg
+  Aerial: Jachowicz_MainHouse_Aerial_01.jpg   Drone video: Jachowicz_MainHouse_DroneVideo_01.mp4
+  If a client only has one job, ProjectType is MainHouse.
+  Not sure where a batch goes? Ask Tim.
