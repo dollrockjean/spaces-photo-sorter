@@ -6,7 +6,7 @@
 - `SDH Project Photos > Client Name – Address > Project Type > Exterior | Aerial | Interior > category`
 - File names: `ClientName_ProjectType_Category_##` (see `src/names.js` for each category's short name)
 - Construction photos: `SDH Project Photos > Unfinished Projects > <project folder>`, names unchanged for now
-- "Ask Tim" = set aside, nothing moves
+- "Unknown" = set aside, nothing moves
 
 ## Done
 - Naming logic and tests (`node --test test/names.test.mjs`, 6 pass)

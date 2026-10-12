@@ -164,7 +164,7 @@ function renderGrid() {
 }
 
 function labelOf(a) {
-  if (a.kind === 'asktim') return 'Ask Tim';
+  if (a.kind === 'unknown') return 'Unknown';
   if (a.kind === 'construction') return `Construction`;
   return a.cat.folder;
 }
@@ -190,7 +190,7 @@ function refreshSelection() {
 
 /* ---------- panel ---------- */
 function renderPanel() {
-  const modes = [['finished', 'Finished home'], ['construction', 'Construction'], ['asktim', 'Ask Tim']];
+  const modes = [['finished', 'Finished home'], ['construction', 'Construction'], ['unknown', 'Unknown']];
   let body = '';
   if (state.mode === 'finished') {
     body = `
@@ -236,8 +236,8 @@ function renderPanel() {
       <button type="button" class="primary" id="conGo">Send to ${esc(config.UNFINISHED_NAME)}</button>`;
   } else {
     body = `
-      <p class="hint">Not sure where these belong? Set them aside and ask Tim. They stay where they are and nothing gets renamed or moved.</p>
-      <button type="button" class="primary" id="timGo">Set aside for Tim</button>`;
+      <p class="hint">Not sure where these belong? Mark them unknown. They stay where they are and nothing gets renamed or moved.</p>
+      <button type="button" class="primary" id="unkGo">Mark as unknown</button>`;
   }
 
   $('#panel').innerHTML = `
@@ -302,7 +302,7 @@ function syncPanel() {
     $('#conNew').hidden = state.conId !== NEW;
     $('#conGo').disabled = !n || !conTarget();
   } else {
-    $('#timGo').disabled = !n;
+    $('#unkGo').disabled = !n;
   }
   renderReceipt();
 }
@@ -343,10 +343,10 @@ function renderReceipt() {
 function syncStaged() {
   const bar = $('#stagedBar');
   const all = [...state.staged.values()];
-  const moving = all.filter((s) => s.a.kind !== 'asktim').length;
-  const tim = all.length - moving;
+  const moving = all.filter((s) => s.a.kind !== 'unknown').length;
+  const unk = all.length - moving;
   bar.hidden = !moving;
-  $('#stagedText').textContent = `${moving} photo${moving === 1 ? '' : 's'} labeled${tim ? `, ${tim} set aside for Tim` : ''}`;
+  $('#stagedText').textContent = `${moving} photo${moving === 1 ? '' : 's'} labeled${unk ? `, ${unk} unknown` : ''}`;
 }
 
 function syncAll() {
@@ -400,9 +400,9 @@ async function buildPlan() {
   }
   const counters = new Map();
   const items = [];
-  let asktim = 0;
+  let unknown = 0;
   for (const { file, a } of state.staged.values()) {
-    if (a.kind === 'asktim') { asktim += 1; continue; }
+    if (a.kind === 'unknown') { unknown += 1; continue; }
     if (a.kind === 'construction') {
       items.push({ id: file.id, from: file.parent, oldName: file.name, newName: file.name, path: [config.UNFINISHED_NAME, a.target] });
       continue;
@@ -414,7 +414,7 @@ async function buildPlan() {
     counters.set(key, n + 1);
     items.push({ id: file.id, from: file.parent, oldName: file.name, newName: buildName(prefix, n, extOf(file.name)), path });
   }
-  return { items, asktim };
+  return { items, unknown };
 }
 
 let plan = null;
@@ -596,7 +596,7 @@ function wire() {
     if (t.dataset.type) { state.type = t.dataset.type; syncPanel(); return; }
     if (t.dataset.folder) { onCategory(t.dataset.group, t.dataset.folder); return; }
     if (t.id === 'conGo') { stage({ kind: 'construction', target: conTarget() }); return; }
-    if (t.id === 'timGo') { stage({ kind: 'asktim' }); return; }
+    if (t.id === 'unkGo') { stage({ kind: 'unknown' }); return; }
     if (t.id === 'unlabel') {
       state.selected.forEach((id) => state.staged.delete(id));
       refreshSelection();

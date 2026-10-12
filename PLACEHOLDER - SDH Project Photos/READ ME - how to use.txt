@@ -13,4 +13,4 @@ File names (rename as you sort):
   Ext = exterior, Int = interior, e.g. Jachowicz_MainHouse_ExtFrontEntrance_01.jpg
   Aerial: Jachowicz_MainHouse_Aerial_01.jpg   Drone video: Jachowicz_MainHouse_DroneVideo_01.mp4
   If a client only has one job, ProjectType is MainHouse.
-  Not sure where a batch goes? Ask Tim.
+  Not sure where a batch goes? Leave it where it is and mark it unknown.
