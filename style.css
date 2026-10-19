@@ -142,3 +142,11 @@ dialog h2 { margin-bottom: 4px; }
 @media (prefers-reduced-motion: no-preference) {
   button { transition: background-color 0.12s, border-color 0.12s; }
 }
+
+.subfolders.off { display: none; }
+.pick { grid-column: 1 / -1; max-width: 640px; margin: 8vh auto 0; text-align: center; }
+.pick h2 { margin: 0 0 6px; font-size: 1.6rem; }
+.pick p { margin: 0 0 22px; color: var(--muted); }
+.pickgrid { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; }
+.pickgrid button { padding: 16px 26px; font-size: 1.1rem; font-weight: 700; min-width: 180px; background: var(--pine); color: #fff; border-color: var(--pine); }
+@media (prefers-color-scheme: dark) { .pickgrid button { color: #08140e; } }

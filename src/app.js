@@ -149,8 +149,12 @@ function renderCrumbs() {
 
 function renderGrid() {
   const grid = $('#grid');
+  const pickMode = !state.files.length && state.folders.length > 0;
+  $('#subfolders').classList.toggle('off', pickMode);
   if (!state.files.length) {
-    grid.innerHTML = `<p class="empty">${state.folders.length ? 'No photos directly in this folder. Open a folder above.' : 'No photos in this folder.'}</p>`;
+    grid.innerHTML = pickMode
+      ? `<div class="pick"><h2>Pick a folder to sort</h2><p>No photos right here. Choose a folder below to open it.</p><div class="pickgrid">${state.folders.map((f) => `<button type="button" data-id="${esc(f.id)}">${esc(f.name)}</button>`).join('')}</div></div>`
+      : '<p class="empty">No photos in this folder.</p>';
     cards = new Map();
     return;
   }
@@ -594,6 +598,10 @@ function wire() {
   $('#crumbs').addEventListener('click', (e) => {
     const b = e.target.closest('button[data-i]');
     if (b) openPath(state.cwd.slice(0, Number(b.dataset.i) + 1));
+  });
+  $('#grid').addEventListener('click', (e) => {
+    const b = e.target.closest('.pickgrid button[data-id]');
+    if (b) openPath([...state.cwd, { id: b.dataset.id, name: b.textContent }]);
   });
   $('#subfolders').addEventListener('click', (e) => {
     const b = e.target.closest('button[data-id]');
