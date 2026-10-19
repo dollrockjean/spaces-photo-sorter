@@ -26,3 +26,8 @@
 - Thumbnails come from Drive's `thumbnailLink`. Not tried with real Drive yet. Videos may show a plain tile if Drive has no thumbnail.
 - Undo log lives in the browser (localStorage), so it is per person and per computer.
 - Test with: `python3 -m http.server 8765` then `http://127.0.0.1:8765/index.html?demo=1`
+
+## Live site
+- https://dollrockjean.github.io/spaces-photo-sorter/ (GitHub Pages, public repo dollrockjean/spaces-photo-sorter, branch main root).
+- The repo holds a FLAT copy: index.html, style.css, config.js, privacy.html, app.js, names.js, drive.js, mock.js (src/ files moved to the root, imports changed to ./). To update: edit here, copy files flat, upload at github.com/dollrockjean/spaces-photo-sorter/upload.
+- Google Cloud project sdh-photo-sorter, OAuth client allows origins http://localhost:8765 and https://dollrockjean.github.io. Test users: dollrocco, tim.spacesdh, tracy.spacesdh (@gmail.com).
