@@ -31,3 +31,8 @@
 - https://dollrockjean.github.io/spaces-photo-sorter/ (GitHub Pages, public repo dollrockjean/spaces-photo-sorter, branch main root).
 - The repo holds a FLAT copy: index.html, style.css, config.js, privacy.html, app.js, names.js, drive.js, mock.js (src/ files moved to the root, imports changed to ./). To update: edit here, copy files flat, upload at github.com/dollrockjean/spaces-photo-sorter/upload.
 - Google Cloud project sdh-photo-sorter, OAuth client allows origins http://localhost:8765 and https://dollrockjean.github.io. Test users: dollrocco, tim.spacesdh, tracy.spacesdh (@gmail.com).
+
+## Sorted folder (2026-10-26)
+- Finished photos now go to `Sorted (Website Ready)` (ID in config.js SORTED_FOLDER_ID), inside SDH Project Photos. Source stays `Pictures To Sort`. Print versions go to Sorted > Prints. Construction still goes to SDH Project Photos > Unfinished Projects (made on first use).
+- Client list in the panel is read from Sorted. The website sync script (spaces-website/drive-sync/Code.gs) reads the same folder and flags Drone Video files.
+- A plain-language read-me Google Doc "!! READ ME FIRST - How the Photo Sorter Works" sits at the top of SDH Project Photos.
