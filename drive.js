@@ -90,7 +90,7 @@ export function createDriveBackend() {
     async listFolder(id) {
       const items = await listAll(
         `'${q(id)}' in parents and trashed=false`,
-        'id,name,mimeType,thumbnailLink',
+        'id,name,mimeType,thumbnailLink,webViewLink',
       );
       const folders = items.filter((f) => f.mimeType === FOLDER).map((f) => ({ id: f.id, name: f.name }));
       const files = items
@@ -101,6 +101,7 @@ export function createDriveBackend() {
           mimeType: f.mimeType,
           parent: id,
           thumb: f.thumbnailLink ? f.thumbnailLink.replace(/=s\d+$/, '=s320') : null,
+          link: f.webViewLink || null,
         }));
       return { folders, files };
     },

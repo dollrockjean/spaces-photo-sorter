@@ -165,6 +165,9 @@ function renderGrid() {
     : `<span class="nothumb">${esc(extOf(f.name).toUpperCase() || 'FILE')}</span>`}
       <span class="check" aria-hidden="true"></span>
       <span class="fname">${esc(f.name)}</span>
+      ${f.mimeType?.startsWith('video/') && f.link
+    ? `<a class="open" href="${esc(f.link)}" target="_blank" rel="noopener" title="Open or download in Google Drive">Open in Drive</a>`
+    : ''}
       <span class="tag" hidden></span>
     </button>`).join('');
   cards = new Map([...grid.children].map((el) => [el.dataset.id, el]));
@@ -571,6 +574,7 @@ async function undoLast() {
 /* ---------- events ---------- */
 function wire() {
   $('#grid').addEventListener('click', (e) => {
+    if (e.target.closest('a.open')) return; // "Open in Drive" link: don't toggle selection
     const el = e.target.closest('.photo');
     if (!el) return;
     const id = el.dataset.id;
