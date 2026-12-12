@@ -26,33 +26,93 @@ export function signInMessage(err) {
   return err?.message || 'Sign-in did not finish. Click Sign in again.';
 }
 
-export function createDriveBackend() {
+// Plain words for errors Google sends back after its window closes.
+export function callbackMessage(resp) {
+  if (resp?.error === 'access_denied') return 'Google sign-in was not allowed. Ask Rocco to add this Google account as a test user.';
+  return resp?.error_description || resp?.error || 'Sign-in did not finish. Click Sign in again.';
+}
+
+const TIMEOUT_MS = 30000; // one Drive request
+const SIGNIN_TIMEOUT_MS = 120000; // the Google window
+const RETRIES = 4;
+const RATE_REASONS = ['rateLimitExceeded', 'userRateLimitExceeded'];
+
+// Should this Drive answer be tried again after a pause?
+export function isRetryable(status, reason = '') {
+  if (status === 429 || status >= 500) return true;
+  return status === 403 && RATE_REASONS.includes(reason);
+}
+
+// Pause before try number `attempt` (1, 2, 3...): Drive's Retry-After if given, else 1 s, 2 s, 4 s... plus a little jitter.
+export function retryDelay(attempt, retryAfter, rand = Math.random) {
+  const secs = Number(retryAfter);
+  if (retryAfter != null && retryAfter !== '' && Number.isFinite(secs)) return Math.min(secs, 60) * 1000;
+  return Math.min(2 ** (attempt - 1) * 1000, 16000) + Math.floor(rand() * 400);
+}
+
+export function createDriveBackend({ fetchFn = (...a) => fetch(...a), sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
   let token = null;
+  let expiresAt = 0;
   let tokenClient = null;
   let pending = null;
+  let refreshing = null; // one shared refresh, so parallel moves never ask Google twice
 
   function requestToken(prompt) {
-    return new Promise((resolve, reject) => {
-      pending = { resolve, reject };
+    if (refreshing) return refreshing;
+    refreshing = new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        pending = null;
+        reject(new Error('Google sign-in did not answer. Click Sign in again.'));
+      }, SIGNIN_TIMEOUT_MS);
+      pending = {
+        resolve: () => { clearTimeout(timer); pending = null; resolve(); },
+        reject: (e) => { clearTimeout(timer); pending = null; reject(e); },
+      };
       tokenClient.requestAccessToken({ prompt });
-    });
+    }).finally(() => { refreshing = null; });
+    return refreshing;
   }
 
-  async function api(path, opts = {}, retry = true) {
-    const res = await fetch(path.startsWith('http') ? path : API + path, {
-      ...opts,
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', ...(opts.headers || {}) },
-    });
-    if (res.status === 401 && retry) {
+  async function renew() {
+    try {
       await requestToken('');
-      return api(path, opts, false);
+    } catch {
+      throw new Error('Your Google sign-in ran out. Reload the page and sign in again.');
     }
-    if (!res.ok) {
+  }
+
+  async function api(path, opts = {}, renewed = false) {
+    for (let attempt = 1; ; attempt += 1) {
+      let res;
+      try {
+        res = await fetchFn(path.startsWith('http') ? path : API + path, {
+          ...opts,
+          signal: opts.signal || AbortSignal.timeout(TIMEOUT_MS),
+          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', ...(opts.headers || {}) },
+        });
+      } catch (e) {
+        // Network drop or timeout: safe to retry reads; a lost move answer is retried too (Drive moves are idempotent by id).
+        if (attempt < RETRIES) { await sleep(retryDelay(attempt)); continue; }
+        throw new Error(e?.name === 'TimeoutError' ? 'Google Drive did not answer. Check the internet connection and try again.' : 'Could not reach Google Drive. Check the internet connection and try again.');
+      }
+      if (res.status === 401 && !renewed) {
+        await renew();
+        return api(path, opts, true);
+      }
+      if (res.ok) return res.status === 204 ? null : res.json();
       let msg = res.statusText;
-      try { msg = (await res.json()).error.message; } catch { /* keep statusText */ }
-      throw new Error(`Google Drive said: ${msg}`);
+      let reason = '';
+      try {
+        const err = (await res.json()).error;
+        msg = err.message || msg;
+        reason = err.errors?.[0]?.reason || '';
+      } catch { /* keep statusText */ }
+      if (isRetryable(res.status, reason) && attempt < RETRIES) {
+        await sleep(retryDelay(attempt, res.headers?.get?.('Retry-After')));
+        continue;
+      }
+      throw new Error(`Google Drive said: ${msg || `error ${res.status}`}`);
     }
-    return res.status === 204 ? null : res.json();
   }
 
   async function listAll(query, fields) {
@@ -61,7 +121,7 @@ export function createDriveBackend() {
     do {
       const url = `/files?q=${encodeURIComponent(query)}&fields=nextPageToken,files(${fields})&pageSize=1000&orderBy=name_natural&${COMMON}${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''}`;
       const page = await api(url);
-      out.push(...page.files);
+      out.push(...(page.files || []));
       pageToken = page.nextPageToken || '';
     } while (pageToken);
     return out;
@@ -74,14 +134,24 @@ export function createDriveBackend() {
         client_id: config.CLIENT_ID,
         scope: SCOPE,
         callback: (resp) => {
-          if (resp.error) pending?.reject(new Error(resp.error_description || resp.error));
-          else { token = resp.access_token; pending?.resolve(); }
+          if (resp.error) pending?.reject(new Error(callbackMessage(resp)));
+          else {
+            token = resp.access_token;
+            expiresAt = Date.now() + (Number(resp.expires_in) || 3600) * 1000;
+            pending?.resolve();
+          }
         },
         error_callback: (err) => pending?.reject(new Error(signInMessage(err))),
       });
       await requestToken('select_account');
       const about = await api('/about?fields=user(emailAddress)');
       return { email: about.user.emailAddress };
+    },
+
+    // Call from a button click before a long job: renews a sign-in that is about to run out,
+    // while the click still lets Google open its window.
+    async ready() {
+      if (tokenClient && Date.now() > expiresAt - 10 * 60 * 1000) await renew();
     },
 
     signOut() {
@@ -100,8 +170,12 @@ export function createDriveBackend() {
         'id,name,mimeType,thumbnailLink,webViewLink',
       );
       const folders = items.filter((f) => f.mimeType === FOLDER).map((f) => ({ id: f.id, name: f.name }));
+      const isMedia = (f) => f.mimeType.startsWith('image/') || f.mimeType.startsWith('video/');
+      // Everything else (RAW files Drive does not recognize, PDFs, shortcuts) is not shown, but counted and its
+      // names kept so new numbers never repeat one already in the folder.
+      const others = items.filter((f) => f.mimeType !== FOLDER && !isMedia(f)).map((f) => f.name);
       const files = items
-        .filter((f) => f.mimeType !== FOLDER && (f.mimeType.startsWith('image/') || f.mimeType.startsWith('video/')))
+        .filter((f) => f.mimeType !== FOLDER && isMedia(f))
         .map((f) => ({
           id: f.id,
           name: f.name,
@@ -110,7 +184,7 @@ export function createDriveBackend() {
           thumb: f.thumbnailLink ? f.thumbnailLink.replace(/=s\d+$/, '=s320') : null,
           link: f.webViewLink || null,
         }));
-      return { folders, files };
+      return { folders, files, others };
     },
 
     async findChild(parentId, name) {

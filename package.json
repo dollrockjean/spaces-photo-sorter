@@ -3,6 +3,10 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test test/*.test.mjs"
+    "test": "node --test test/*.test.mjs",
+    "test:e2e": "node --test --test-timeout=60000 test/e2e-demo.mjs"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.49.0"
   }
 }
