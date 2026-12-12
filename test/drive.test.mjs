@@ -116,3 +116,30 @@ test('a not-a-test-user refusal gets plain words', () => {
   assert.match(callbackMessage({ error: 'access_denied' }), /test user/);
   assert.equal(callbackMessage({ error: 'x', error_description: 'Something' }), 'Something');
 });
+
+test('a move whose answer was lost, but which Drive made, counts as moved', async () => {
+  const down = () => Object.assign(new Error('fetch failed'), { name: 'TypeError' });
+  const { be, calls } = fakeDrive([down(), down(), down(), down(), reply(200, { parents: ['TO'], name: 'New_01.jpg' })]);
+  await be.moveFile('a', 'FROM', 'TO', 'New_01.jpg');
+  assert.equal(calls.length, 5);
+  assert.match(calls[4].url, /fields=parents,name/);
+});
+
+test('a move that really failed still fails', async () => {
+  const { be } = fakeDrive([
+    reply(404, { error: { message: 'File not found' } }),
+    reply(200, { parents: ['FROM'], name: 'IMG_1.jpg' }),
+  ]);
+  await assert.rejects(be.moveFile('a', 'FROM', 'TO', 'New_01.jpg'), /File not found/);
+});
+
+test('creating a folder is sent once, and a lost answer finds the folder instead of making a twin', async () => {
+  const down = () => Object.assign(new Error('fetch failed'), { name: 'TypeError' });
+  const { be, calls } = fakeDrive([
+    reply(200, { files: [] }), // not there yet
+    down(), // POST answer lost
+    reply(200, { files: [{ id: 'K', name: 'Kitchen' }] }), // but Drive made it
+  ]);
+  assert.equal(await be.ensureFolder('P', 'Kitchen'), 'K');
+  assert.deepEqual(calls.map((c) => c.opts.method || 'GET'), ['GET', 'POST', 'GET']);
+});

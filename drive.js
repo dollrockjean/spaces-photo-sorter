@@ -68,7 +68,11 @@ export function createDriveBackend({ fetchFn = (...a) => fetch(...a), sleep = (m
         resolve: () => { clearTimeout(timer); pending = null; resolve(); },
         reject: (e) => { clearTimeout(timer); pending = null; reject(e); },
       };
-      tokenClient.requestAccessToken({ prompt });
+      try {
+        tokenClient.requestAccessToken({ prompt });
+      } catch (e) {
+        pending.reject(e);
+      }
     }).finally(() => { refreshing = null; });
     return refreshing;
   }
@@ -81,23 +85,26 @@ export function createDriveBackend({ fetchFn = (...a) => fetch(...a), sleep = (m
     }
   }
 
-  async function api(path, opts = {}, renewed = false) {
+  // opts.once: do not resend after a lost answer or a server error (used to create folders, which is not repeat-safe).
+  async function api(path, { once = false, ...opts } = {}, renewed = false) {
     for (let attempt = 1; ; attempt += 1) {
       let res;
+      const used = token;
       try {
         res = await fetchFn(path.startsWith('http') ? path : API + path, {
           ...opts,
           signal: opts.signal || AbortSignal.timeout(TIMEOUT_MS),
-          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', ...(opts.headers || {}) },
+          headers: { Authorization: `Bearer ${used}`, 'Content-Type': 'application/json', ...(opts.headers || {}) },
         });
       } catch (e) {
-        // Network drop or timeout: safe to retry reads; a lost move answer is retried too (Drive moves are idempotent by id).
-        if (attempt < RETRIES) { await sleep(retryDelay(attempt)); continue; }
+        // Network drop or timeout. Reads and moves are safe to resend: a move to the same folder with the same name
+        // changes nothing the second time.
+        if (!once && attempt < RETRIES) { await sleep(retryDelay(attempt)); continue; }
         throw new Error(e?.name === 'TimeoutError' ? 'Google Drive did not answer. Check the internet connection and try again.' : 'Could not reach Google Drive. Check the internet connection and try again.');
       }
       if (res.status === 401 && !renewed) {
-        await renew();
-        return api(path, opts, true);
+        if (token === used) await renew(); // else another request already renewed it
+        return api(path, { once, ...opts }, true);
       }
       if (res.ok) return res.status === 204 ? null : res.json();
       let msg = res.statusText;
@@ -107,7 +114,7 @@ export function createDriveBackend({ fetchFn = (...a) => fetch(...a), sleep = (m
         msg = err.message || msg;
         reason = err.errors?.[0]?.reason || '';
       } catch { /* keep statusText */ }
-      if (isRetryable(res.status, reason) && attempt < RETRIES) {
+      if (isRetryable(res.status, reason) && attempt < RETRIES && !(once && res.status >= 500)) {
         await sleep(retryDelay(attempt, res.headers?.get?.('Retry-After')));
         continue;
       }
@@ -157,6 +164,8 @@ export function createDriveBackend({ fetchFn = (...a) => fetch(...a), sleep = (m
     signOut() {
       if (token) google.accounts.oauth2.revoke(token);
       token = null;
+      expiresAt = 0;
+      tokenClient = null;
     },
 
     async folderInfo(id) {
@@ -198,18 +207,34 @@ export function createDriveBackend({ fetchFn = (...a) => fetch(...a), sleep = (m
     async ensureFolder(parentId, name) {
       const found = await this.findChild(parentId, name);
       if (found) return found;
-      const created = await api(`/files?fields=id&supportsAllDrives=true`, {
-        method: 'POST',
-        body: JSON.stringify({ name, mimeType: FOLDER, parents: [parentId] }),
-      });
-      return created.id;
+      try {
+        const created = await api(`/files?fields=id&supportsAllDrives=true`, {
+          method: 'POST',
+          body: JSON.stringify({ name, mimeType: FOLDER, parents: [parentId] }),
+          once: true, // a lost answer must not create a second folder with the same name
+        });
+        return created.id;
+      } catch (e) {
+        const made = await this.findChild(parentId, name).catch(() => null);
+        if (made) return made;
+        throw e;
+      }
     },
 
     async moveFile(id, fromParent, toParent, newName) {
-      await api(`/files/${id}?addParents=${encodeURIComponent(toParent)}&removeParents=${encodeURIComponent(fromParent)}&supportsAllDrives=true&fields=id`, {
-        method: 'PATCH',
-        body: JSON.stringify({ name: newName }),
-      });
+      try {
+        await api(`/files/${id}?addParents=${encodeURIComponent(toParent)}&removeParents=${encodeURIComponent(fromParent)}&supportsAllDrives=true&fields=id`, {
+          method: 'PATCH',
+          body: JSON.stringify({ name: newName }),
+        });
+      } catch (e) {
+        // The answer may have been lost after Drive already made the move. Check before calling it failed,
+        // so the file is logged for Undo and never renamed a second time.
+        let now = null;
+        try { now = await api(`/files/${id}?fields=parents,name&supportsAllDrives=true`); } catch { /* keep the first error */ }
+        if (now?.parents?.includes(toParent) && now.name === newName) return;
+        throw e;
+      }
     },
   };
 }

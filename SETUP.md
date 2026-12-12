@@ -4,7 +4,7 @@ The page needs one setting to sign in with Google: `CLIENT_ID` in `config.js`. E
 
 A client ID is not a secret. Google shows it to every visitor of the page, so it is fine in this public repo. Never put a **client secret** or an API key here; this page does not need either.
 
-## Where things stand (2026-12-11)
+## Where things stand (from NOTES.md, 2026-10-19; not re-checked in Google Cloud)
 
 - `config.js` already holds a client ID from the Google Cloud project **sdh-photo-sorter** (added 2026-10-19).
 - The live page is https://dollrockjean.github.io/spaces-photo-sorter/ (GitHub Pages, branch `main`, repo root).
@@ -44,10 +44,10 @@ Add the new address (scheme and host only, no path) as another Authorized JavaSc
 | Error 403: access_denied (inside the Google window) | The account is not a test user | Add it under Test users in step 3 |
 | Google Drive said: ... | Drive refused a request (no access to a folder, or a limit was hit) | Check the person can open SDH Project Photos in Drive |
 
-Sign-in lasts about an hour per tab; after that the page asks Google again on its own. While the app is unverified, Google also asks each person to sign in again about once a week.
+Sign-in lasts about an hour per tab. Clicking Move or Undo near the end of that hour renews it first (Google may flash its window). If it still runs out, the page says so: reload and sign in again. While the app is unverified, Google also asks each person to sign in again about once a week.
 
 ## Testing without Google
 
 - Demo mode: open the page with `?demo=1`. Fake folders and photos, nothing touches Drive.
-- `npm test`: naming rules.
+- `npm test`: naming rules, the Drive connection (with a fake Drive), and the sign-in messages.
 - `npm run test:e2e`: the whole demo flow in a hidden Edge window (needs `npm install` once).

@@ -209,11 +209,10 @@ test('b) a brand-new client gets its folder inside Sorted (Website Ready)', asyn
 });
 
 test('f) Undo puts the photos back with their old names (created folders stay)', async () => {
-  const ids = await Promise.all(['IMG_4003.jpg', 'IMG_4004.jpg'].map(async (n) => (n)));
   // The two photos were renamed in b), so find them by their new names.
   const g1 = await idOf('Garcia_Cottage_Bedrooms_01.jpg');
   const g2 = await idOf('Garcia_Cottage_Bedrooms_02.jpg');
-  assert.ok(g1 && g2 && ids.length === 2);
+  assert.ok(g1 && g2);
   assert.equal(await page.locator('#undoBtn').innerText(), 'Undo last batch (2)');
   await page.click('#undoBtn');
   await page.waitForFunction(() => document.querySelector('#status').textContent.startsWith('Undo finished'));

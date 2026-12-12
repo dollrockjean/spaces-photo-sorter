@@ -735,12 +735,13 @@ function wire() {
   $('#undoBtn').addEventListener('click', undoLast);
 
   window.addEventListener('beforeunload', (e) => {
-    if (state.staged.size && !state.busy) { e.preventDefault(); e.returnValue = ''; }
+    // Warn before leaving with labels not yet moved, or while photos are moving (the Undo list is saved at the end).
+    if (state.staged.size || state.busy) { e.preventDefault(); e.returnValue = ''; }
   });
 }
 
-// Exposed so the tests can reach the demo backend.
-window.__sorter = { state, clientToken, typeToken };
+// Exposed in demo mode only, so the tests can reach the demo backend.
+if (demo) window.__sorter = { state, clientToken, typeToken };
 
 wire();
 boot();
