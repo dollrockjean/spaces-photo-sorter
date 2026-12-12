@@ -255,6 +255,9 @@ test('e) Unknown moves nothing', async () => {
   await tile('IMG_4007.jpg').click();
   await page.click('#unlabel');
   assert.equal(await tile('IMG_4007.jpg').locator('.tag').isHidden(), true);
+  // "Remove label" keeps the photo selected; clear it so the next test starts with nothing selected.
+  await page.click('#selNone');
+  await page.waitForFunction(() => document.querySelector('#count').textContent === 'Select photos to label them');
 });
 
 test('g) the video tile can be selected and sorted as Drone Video', async () => {
@@ -291,7 +294,8 @@ test('c) the print folder goes to Sorted > Prints > client > type > room', async
 });
 
 test('no console errors, and a report of any cut-off text', () => {
-  const tileCaptions = overflowSeen.filter((o) => /\bfname\b/.test(o.cls) && o.tag === 'span');
+  // Tile file names and tile labels (like "Print · Living Areas") are cut with an ellipsis by design on small tiles.
+  const tileCaptions = overflowSeen.filter((o) => o.tag === 'span' && /^(fname|tag)$/.test(String(o.cls).trim()));
   const others = overflowSeen.filter((o) => !tileCaptions.includes(o));
   if (tileCaptions.length) {
     console.log(`Tile file-name ellipsis (by design, not failing): ${tileCaptions.length} cases, e.g. ${tileCaptions[0].text}`);
