@@ -90,8 +90,8 @@ const folderPaths = () => page.evaluate(() => {
   });
 });
 
-async function checkOverflow(label) {
-  const found = await page.evaluate(() => {
+async function checkOverflow(label, pg = page) {
+  const found = await pg.evaluate(() => {
     const out = [];
     const sel = 'button,label,input,select,.fname,.tag,.lbl,h1,h2,h3,.count,.path span,.fname-out,.rv-group li span,.hint';
     for (const el of document.querySelectorAll(sel)) {
@@ -272,6 +272,21 @@ test('g) the video tile can be selected and sorted as Drone Video', async () => 
   assert.equal(link.inButton, false);
   assert.equal(link.nestedInGrid, 0, 'no <a> inside any <button> in the grid');
   assert.ok(link.tabindex >= 0, 'link is keyboard-focusable');
+  // The link must be visible and not covered by anything (the hit test at its centre returns the link itself).
+  const openLink = page.locator('#grid a.open').first();
+  assert.equal(await openLink.isVisible(), true, 'Open in Drive link is visible');
+  await openLink.scrollIntoViewIfNeeded();
+  const topmost = await openLink.evaluate((a) => {
+    const r = a.getBoundingClientRect();
+    return document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) === a;
+  });
+  assert.equal(topmost, true, 'nothing covers the Open in Drive link');
+  // Clicking the link must not select or unselect the photo. Navigation is blocked so no new tab opens.
+  const selectedBefore = await page.locator('#grid .photo.sel').count();
+  await openLink.evaluate((a) => a.addEventListener('click', (e) => e.preventDefault()));
+  await openLink.click();
+  assert.equal(await page.locator('#grid .photo.sel').count(), selectedBefore, 'clicking Open in Drive does not change the selection');
+  assert.match(await page.locator('#count').innerText(), /^Select photos to label them$/, 'selected-photo count is unchanged by the link click');
   await pickPhotos(['DJI_0231.MP4']);
   await setFinished({ client: JACH, type: 'Main House', version: 'web' });
   await category('Drone Video');
@@ -336,9 +351,39 @@ test('phone width (375x812): no sideways scroll, Move bar does not cover the pan
   }
 });
 
+test('small phone width (320x568): no sideways scroll, no cut-off text, mode tabs fit', { timeout: 60000 }, async () => {
+  const ctx = await browser.newContext({ viewport: { width: 320, height: 568 }, reducedMotion: 'reduce' });
+  const p = await ctx.newPage();
+  try {
+    await p.route(/^https?:\/\/(?!127\.0\.0\.1)/, (r) => r.fulfill({ status: 200, contentType: 'text/css', body: '' }));
+    await p.goto(`${origin}/index.html?demo=1`);
+    await p.locator('#grid .pickgrid').waitFor();
+    await p.locator('#grid .pickgrid button', { hasText: 'Patrick (Photos to Sort)' }).click();
+    await p.locator('#grid .photo').first().waitFor();
+    await p.locator('#grid .photo').first().click();
+    await p.waitForFunction(() => document.querySelector('#count').textContent.startsWith('1 photo'));
+    await checkOverflow('320px, photo grid and panel', p);
+    for (const mode of ['construction', 'unknown', 'finished']) {
+      await p.click(`[data-mode="${mode}"]`);
+      await checkOverflow(`320px, ${mode} mode`, p);
+    }
+    const m = await p.evaluate(() => ({ sw: document.documentElement.scrollWidth, iw: window.innerWidth }));
+    assert.ok(m.sw <= m.iw, `sideways scroll at 320px: ${m.sw} > ${m.iw}`);
+    // The three mode tabs sit in a box that clips, so check each label fits inside its own tab.
+    const tabs = await p.evaluate(() => [...document.querySelectorAll('.seg button')].map((b) => ({ text: b.textContent.trim(), fits: b.scrollWidth <= b.clientWidth + 1, h: b.getBoundingClientRect().height })));
+    assert.equal(tabs.length, 3);
+    for (const t of tabs) {
+      assert.ok(t.fits, `mode tab "${t.text}" is cut off at 320px`);
+      assert.ok(t.h >= 44, `mode tab "${t.text}" is shorter than 44px (${t.h})`);
+    }
+  } finally {
+    await ctx.close();
+  }
+});
+
 test('no console errors, and a report of any cut-off text', () => {
-  // Tile file names and tile labels (like "Print · Living Areas") are cut with an ellipsis by design on small tiles.
-  const tileCaptions = overflowSeen.filter((o) => o.tag === 'span' && /^(fname|tag)$/.test(String(o.cls).trim()));
+  // Tile file names are cut with an ellipsis by design on small tiles. Tile labels (.tag) wrap, so they are not exempt.
+  const tileCaptions = overflowSeen.filter((o) => o.tag === 'span' && /^fname$/.test(String(o.cls).trim()));
   const others = overflowSeen.filter((o) => !tileCaptions.includes(o));
   if (tileCaptions.length) {
     console.log(`Tile file-name ellipsis (by design, not failing): ${tileCaptions.length} cases, e.g. ${tileCaptions[0].text}`);

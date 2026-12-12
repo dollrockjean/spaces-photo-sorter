@@ -138,11 +138,21 @@ dialog h2 { margin-bottom: 4px; }
 .rv-progress.bad { color: var(--rust); }
 .actions { display: flex; justify-content: flex-end; gap: 8px; }
 
+/* the fixed Move bar wraps to about 125px tall between 901px and 1200px: leave room under the grid and the panel */
+@media (max-width: 1200px) {
+  .layout { padding-bottom: 150px; }
+  .panel { max-height: calc(100vh - 160px); }
+}
 @media (max-width: 900px) {
   .layout { grid-template-columns: 1fr; padding-bottom: 180px; }
   .panel { position: static; max-height: none; }
   .grid { grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); }
   .who { display: none; }
+  /* on small tiles the link sits under the photo, not over a wrapped tag */
+  .tile .open { position: static; display: block; margin: 4px 6px 0; width: fit-content; }
+}
+@media (max-width: 380px) {
+  .seg button { font-size: 0.8rem; padding: 8px 2px; min-height: 44px; overflow-wrap: anywhere; white-space: normal; }
 }
 @media (prefers-reduced-motion: no-preference) {
   button { transition: background-color 0.12s, border-color 0.12s; }
