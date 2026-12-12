@@ -41,15 +41,28 @@ let cards = new Map();
 function say(msg) { $('#status').textContent = msg; }
 
 /* ---------- log (for undo) ---------- */
+// Returns null when storage cannot be read, so getLog knows to fall back to the copy in memory.
 function readLog() {
-  try { return JSON.parse(localStorage.getItem(LOG_KEY) || '[]'); } catch { return []; }
+  try {
+    const log = JSON.parse(localStorage.getItem(LOG_KEY) || '[]');
+    return Array.isArray(log) ? log : null;
+  } catch { return null; }
 }
 function writeLog(log) {
-  try { localStorage.setItem(LOG_KEY, JSON.stringify(log.slice(0, 20))); } catch { /* storage blocked: undo just won't survive a reload */ }
+  try { localStorage.setItem(LOG_KEY, JSON.stringify(log.slice(0, 20))); return true; } catch { return false; /* storage blocked: undo just won't survive a reload */ }
 }
 let memoryLog = null;
-const getLog = () => memoryLog ?? readLog();
-const setLog = (log) => { memoryLog = log; writeLog(log); };
+let storageBad = false;
+// Read storage every time, so a batch saved by another tab is never lost.
+const getLog = () => {
+  const stored = readLog();
+  if (stored && !storageBad) return stored;
+  return memoryLog ?? stored ?? [];
+};
+const setLog = (log) => {
+  memoryLog = log.slice(0, 20);
+  storageBad = !writeLog(memoryLog);
+};
 
 /* ---------- start up ---------- */
 async function boot() {
@@ -117,15 +130,22 @@ async function openPath(cwd) {
   await loadFolder();
 }
 
+let loadSeq = 0;
+
+// Returns true when the folder loaded, false when it did not (the error is shown in the grid).
+// An older load that a newer click has replaced quietly steps aside and counts as fine.
 async function loadFolder() {
+  const mine = ++loadSeq;
   const here = state.cwd[state.cwd.length - 1];
   $('#grid').innerHTML = '<p class="empty">Loading photos…</p>';
   try {
     const { folders, files, others } = await state.be.listFolder(here.id);
+    if (mine !== loadSeq) return true;
     state.folders = folders;
     state.files = files;
     state.others = others || [];
   } catch (e) {
+    if (mine !== loadSeq) return true;
     state.folders = [];
     state.files = [];
     state.others = [];
@@ -135,7 +155,7 @@ async function loadFolder() {
     renderCrumbs();
     syncAll();
     $('#grid').innerHTML = `<p class="empty error">${esc(e.message)}</p>`;
-    return;
+    return false;
   }
   state.selected.clear();
   state.anchor = null;
@@ -143,6 +163,7 @@ async function loadFolder() {
   renderCrumbs();
   renderGrid();
   syncAll();
+  return true;
 }
 
 function renderCrumbs() {
@@ -178,7 +199,7 @@ function renderGrid() {
       <span class="fname">${esc(f.name)}</span>
       <span class="tag" hidden></span>
     </button>${f.mimeType?.startsWith('video/') && f.link
-    ? `<a class="open" href="${esc(f.link)}" target="_blank" rel="noopener" title="Open or download in Google Drive">Open in Drive</a>`
+    ? `<a class="open" href="${esc(f.link)}" target="_blank" rel="noopener" title="Open or download in Google Drive" aria-label="Open ${esc(f.name)} in Drive (new tab)">Open in Drive</a>`
     : ''}</div>`).join('');
   cards = new Map([...grid.querySelectorAll('.photo')].map((el) => [el.dataset.id, el]));
   state.files.forEach((f) => updateCard(f.id));
@@ -507,9 +528,27 @@ async function applyPlan() {
     prog.textContent = `No photos were moved. ${e.message}`;
     return;
   }
+  // The review list is stale from here on, so clear it. A failure message stays in the progress line.
+  $('#rvList').innerHTML = '';
+  $('#rvSummary').textContent = '';
   const done = [];
   const failed = [];
   let folderError = null;
+  // The undo entry is saved after every move, so a closed tab never loses the record of moved photos.
+  const stamp = { time: new Date().toISOString(), user: state.user.email };
+  let entry = null;
+  const record = (move) => {
+    const log = getLog();
+    if (!entry) {
+      entry = { ...stamp, moves: [] };
+      log.unshift(entry);
+    } else {
+      const i = log.findIndex((b) => b.time === stamp.time && b.user === stamp.user);
+      if (i >= 0) log[i] = entry; else log.unshift(entry);
+    }
+    entry.moves.push(move);
+    setLog(log);
+  };
   try {
     try {
       prog.textContent = 'Creating folders…';
@@ -526,11 +565,16 @@ async function applyPlan() {
         while (queue.length) {
           const it = queue.shift();
           const to = dest.get(`${it.base}\u0001${it.path.join('\u0001')}`);
+          let moved = false;
           try {
             await state.be.moveFile(it.id, it.from, to, it.newName);
-            done.push({ ...it, to });
+            moved = true;
           } catch (e) {
             failed.push({ ...it, error: e.message });
+          }
+          if (moved) {
+            done.push({ ...it, to });
+            record({ id: it.id, oldName: it.oldName, newName: it.newName, from: it.from, to });
           }
           prog.textContent = `Moving photos: ${done.length + failed.length} of ${plan.items.length}…`;
         }
@@ -542,13 +586,6 @@ async function applyPlan() {
 
     let refreshError = null;
     if (done.length) {
-      const log = getLog();
-      log.unshift({
-        time: new Date().toISOString(),
-        user: state.user.email,
-        moves: done.map(({ id, oldName, newName, from, to }) => ({ id, oldName, newName, from, to })),
-      });
-      setLog(log);
       const movedIds = new Set(done.map((d) => d.id));
       movedIds.forEach((id) => state.staged.delete(id));
       state.files = state.files.filter((f) => !movedIds.has(f.id));
@@ -628,7 +665,7 @@ async function undoLast() {
     try {
       await loadLists();
       renderPanel();
-      await loadFolder();
+      if (!(await loadFolder())) refreshError = 'the folder could not be reloaded';
     } catch (e) {
       refreshError = e.message;
     }
@@ -739,7 +776,7 @@ function wire() {
   $('#undoBtn').addEventListener('click', undoLast);
 
   window.addEventListener('beforeunload', (e) => {
-    // Warn before leaving with labels not yet moved, or while photos are moving (the Undo list is saved at the end).
+    // Warn before leaving with labels not yet moved, or while photos are moving.
     if (state.staged.size || state.busy) { e.preventDefault(); e.returnValue = ''; }
   });
 }
