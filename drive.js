@@ -19,6 +19,13 @@ function loadGis() {
   });
 }
 
+// Plain words for Google's sign-in window errors (see SETUP.md).
+export function signInMessage(err) {
+  if (err?.type === 'popup_failed_to_open') return 'Google blocked the sign-in window. Allow pop-ups for this page, then click Sign in again.';
+  if (err?.type === 'popup_closed') return 'Sign-in window was closed. Click Sign in again.';
+  return err?.message || 'Sign-in did not finish. Click Sign in again.';
+}
+
 export function createDriveBackend() {
   let token = null;
   let tokenClient = null;
@@ -70,7 +77,7 @@ export function createDriveBackend() {
           if (resp.error) pending?.reject(new Error(resp.error_description || resp.error));
           else { token = resp.access_token; pending?.resolve(); }
         },
-        error_callback: (err) => pending?.reject(new Error(err.message || 'Sign-in was cancelled.')),
+        error_callback: (err) => pending?.reject(new Error(signInMessage(err))),
       });
       await requestToken('select_account');
       const about = await api('/about?fields=user(emailAddress)');

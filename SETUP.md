@@ -1,0 +1,53 @@
+# Setting up Google sign-in
+
+The page needs one setting to sign in with Google: `CLIENT_ID` in `config.js`. Everything else is already in place.
+
+A client ID is not a secret. Google shows it to every visitor of the page, so it is fine in this public repo. Never put a **client secret** or an API key here; this page does not need either.
+
+## Where things stand (2026-12-11)
+
+- `config.js` already holds a client ID from the Google Cloud project **sdh-photo-sorter** (added 2026-10-19).
+- The live page is https://dollrockjean.github.io/spaces-photo-sorter/ (GitHub Pages, branch `main`, repo root).
+- That client allows these JavaScript origins: `https://dollrockjean.github.io` and `http://localhost:8765`.
+- Test users on the consent screen: Rocco, Tim and Tracy's Gmail accounts.
+- Not done yet: the first real run on a small test folder.
+
+## If you ever need a new client ID
+
+1. Google Cloud console, project **sdh-photo-sorter** (or a new one).
+2. APIs & Services > Library > turn on **Google Drive API**.
+3. APIs & Services > OAuth consent screen: type External, add each person who will use the tool under **Test users**.
+4. APIs & Services > Credentials > Create credentials > **OAuth client ID** > type **Web application**.
+   - Authorized JavaScript origins: the page's address with no path, for example `https://dollrockjean.github.io`. Add `http://localhost:8765` to test on a computer.
+   - Leave redirect URIs empty.
+5. Copy the client ID (it ends in `.apps.googleusercontent.com`) into `config.js`:
+
+   ```js
+   CLIENT_ID: 'PASTE-HERE.apps.googleusercontent.com',
+   ```
+
+6. Upload the changed `config.js` to the repo. Pages updates within a minute or two.
+
+With `CLIENT_ID` empty, the page says sign-in is not set up and offers the demo.
+
+## Moving to a different host
+
+Add the new address (scheme and host only, no path) as another Authorized JavaScript origin on the same client ID. Nothing in the code changes.
+
+## Sign-in errors you might see
+
+| Message on the page | What it means | Fix |
+| --- | --- | --- |
+| Google blocked the sign-in window | The browser blocked the popup | Allow popups for the page, then click Sign in again |
+| Sign-in window was closed | The person closed the Google window | Click Sign in again |
+| Error 400: origin_mismatch (inside the Google window) | The page's address is not an allowed origin | Add it in step 4 |
+| Error 403: access_denied (inside the Google window) | The account is not a test user | Add it under Test users in step 3 |
+| Google Drive said: ... | Drive refused a request (no access to a folder, or a limit was hit) | Check the person can open SDH Project Photos in Drive |
+
+Sign-in lasts about an hour per tab; after that the page asks Google again on its own. While the app is unverified, Google also asks each person to sign in again about once a week.
+
+## Testing without Google
+
+- Demo mode: open the page with `?demo=1`. Fake folders and photos, nothing touches Drive.
+- `npm test`: naming rules.
+- `npm run test:e2e`: the whole demo flow in a hidden Edge window (needs `npm install` once).
