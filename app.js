@@ -18,6 +18,7 @@ const state = {
   cwd: [],
   folders: [],
   files: [],
+  others: [],
   selected: new Set(),
   anchor: null,
   staged: new Map(), // file id -> { file, a }
@@ -119,10 +120,19 @@ async function loadFolder() {
   const here = state.cwd[state.cwd.length - 1];
   $('#grid').innerHTML = '<p class="empty">Loading photos…</p>';
   try {
-    const { folders, files } = await state.be.listFolder(here.id);
+    const { folders, files, others } = await state.be.listFolder(here.id);
     state.folders = folders;
     state.files = files;
+    state.others = others || [];
   } catch (e) {
+    state.folders = [];
+    state.files = [];
+    state.others = [];
+    state.selected.clear();
+    state.anchor = null;
+    cards = new Map();
+    renderCrumbs();
+    syncAll();
     $('#grid').innerHTML = `<p class="empty error">${esc(e.message)}</p>`;
     return;
   }
@@ -370,7 +380,8 @@ function syncStaged() {
 
 function syncAll() {
   const sel = state.selected.size;
-  $('#folderCount').textContent = `${state.files.length} photo${state.files.length === 1 ? '' : 's'} here${sel ? `, ${sel} selected` : ''}`;
+  const hid = state.others.length;
+  $('#folderCount').textContent = `${state.files.length} photo${state.files.length === 1 ? '' : 's'} here${sel ? `, ${sel} selected` : ''}${hid ? `. ${hid} other file${hid === 1 ? '' : 's'} not shown` : ''}`;
   syncPanel();
   syncStaged();
 }
@@ -413,7 +424,11 @@ async function buildPlan() {
       if (!id) break;
       id = await state.be.findChild(id, seg);
     }
-    const names = id ? (await state.be.listFolder(id)).files.map((f) => f.name) : [];
+    let names = [];
+    if (id) {
+      const listing = await state.be.listFolder(id);
+      names = [...listing.files.map((f) => f.name), ...(listing.others || [])];
+    }
     dirCache.set(key, names);
     return names;
   }
@@ -480,66 +495,96 @@ async function applyPlan() {
   $('#rvCancel').hidden = true;
   const prog = $('#rvProgress');
   prog.className = 'rv-progress';
+  try {
+    await state.be.ready?.();
+  } catch (e) {
+    state.busy = false;
+    $('#rvApply').hidden = false;
+    $('#rvCancel').hidden = false;
+    prog.className = 'rv-progress bad';
+    prog.textContent = `No photos were moved. ${e.message}`;
+    return;
+  }
   const done = [];
   const failed = [];
+  let folderError = null;
   try {
-    prog.textContent = 'Creating folders…';
-    const dest = new Map();
-    for (const it of plan.items) {
-      const key = `${it.base}\u0001${it.path.join('\u0001')}`;
-      if (dest.has(key)) continue;
-      let id = it.base === 'root' ? config.ROOT_FOLDER_ID : config.SORTED_FOLDER_ID;
-      for (const seg of it.path) id = await state.be.ensureFolder(id, seg);
-      dest.set(key, id);
-    }
-    const queue = [...plan.items];
-    const worker = async () => {
-      while (queue.length) {
-        const it = queue.shift();
-        const to = dest.get(`${it.base}\u0001${it.path.join('\u0001')}`);
-        try {
-          await state.be.moveFile(it.id, it.from, to, it.newName);
-          done.push({ ...it, to });
-        } catch (e) {
-          failed.push({ ...it, error: e.message });
-        }
-        prog.textContent = `Moving photos: ${done.length + failed.length} of ${plan.items.length}…`;
+    try {
+      prog.textContent = 'Creating folders…';
+      const dest = new Map();
+      for (const it of plan.items) {
+        const key = `${it.base}\u0001${it.path.join('\u0001')}`;
+        if (dest.has(key)) continue;
+        let id = it.base === 'root' ? config.ROOT_FOLDER_ID : config.SORTED_FOLDER_ID;
+        for (const seg of it.path) id = await state.be.ensureFolder(id, seg);
+        dest.set(key, id);
       }
-    };
-    await Promise.all([worker(), worker(), worker()]);
-  } catch (e) {
-    failed.push({ oldName: 'folders', error: e.message });
-  }
+      const queue = [...plan.items];
+      const worker = async () => {
+        while (queue.length) {
+          const it = queue.shift();
+          const to = dest.get(`${it.base}\u0001${it.path.join('\u0001')}`);
+          try {
+            await state.be.moveFile(it.id, it.from, to, it.newName);
+            done.push({ ...it, to });
+          } catch (e) {
+            failed.push({ ...it, error: e.message });
+          }
+          prog.textContent = `Moving photos: ${done.length + failed.length} of ${plan.items.length}…`;
+        }
+      };
+      await Promise.all([worker(), worker(), worker()]);
+    } catch (e) {
+      folderError = e.message;
+    }
 
-  if (done.length) {
-    const log = getLog();
-    log.unshift({
-      time: new Date().toISOString(),
-      user: state.user.email,
-      moves: done.map(({ id, oldName, newName, from, to }) => ({ id, oldName, newName, from, to })),
-    });
-    setLog(log);
-    const movedIds = new Set(done.map((d) => d.id));
-    movedIds.forEach((id) => state.staged.delete(id));
-    state.files = state.files.filter((f) => !movedIds.has(f.id));
-    state.selected.clear();
-    renderGrid();
-    await loadLists();
-    renderPanel();
-    syncAll();
-    refreshUndo();
+    let refreshError = null;
+    if (done.length) {
+      const log = getLog();
+      log.unshift({
+        time: new Date().toISOString(),
+        user: state.user.email,
+        moves: done.map(({ id, oldName, newName, from, to }) => ({ id, oldName, newName, from, to })),
+      });
+      setLog(log);
+      const movedIds = new Set(done.map((d) => d.id));
+      movedIds.forEach((id) => state.staged.delete(id));
+      state.files = state.files.filter((f) => !movedIds.has(f.id));
+      state.selected.clear();
+      try {
+        renderGrid();
+        await loadLists();
+        renderPanel();
+        syncAll();
+      } catch (e) {
+        refreshError = e.message;
+      }
+      refreshUndo();
+    }
+
+    plan = null;
+    let text;
+    if (folderError && !done.length) {
+      prog.className = 'rv-progress bad';
+      text = `No photos were moved. ${folderError}. Your photos are still labeled, so you can try again.`;
+    } else if (failed.length || folderError) {
+      prog.className = 'rv-progress bad';
+      const shown = failed.slice(0, 10).map((f) => `${f.oldName} (${f.error})`).join('; ');
+      const more = failed.length > 10 ? ` and ${failed.length - 10} more` : '';
+      const lost = failed.length ? ` ${failed.length} did not move: ${shown}${more}.` : ` Some photos did not move: ${folderError}.`;
+      text = `${done.length} moved.${lost} Those photos are still labeled, so you can try again.`;
+    } else {
+      text = `Done. ${done.length} photo${done.length === 1 ? '' : 's'} moved and renamed.`;
+    }
+    if (refreshError) text += ` The photos moved, but the list could not refresh: ${refreshError}. Reload the page to see the current folders.`;
+    prog.textContent = text;
+    say(text);
+  } finally {
+    state.busy = false;
+    plan = null;
+    $('#rvCancel').hidden = false;
+    $('#rvCancel').textContent = 'Close';
   }
-  state.busy = false;
-  plan = null;
-  $('#rvCancel').hidden = false;
-  $('#rvCancel').textContent = 'Close';
-  if (failed.length) {
-    prog.className = 'rv-progress bad';
-    prog.textContent = `${done.length} moved. ${failed.length} did not move: ${failed[0].error}. Those photos are still labeled, so you can try again.`;
-  } else {
-    prog.textContent = `Done. ${done.length} photo${done.length === 1 ? '' : 's'} moved and renamed.`;
-  }
-  say(prog.textContent);
 }
 
 /* ---------- undo ---------- */
@@ -554,21 +599,50 @@ async function undoLast() {
   const log = getLog();
   const b = log[0];
   if (!b || state.busy) return;
-  const when = new Date(b.time).toLocaleString();
-  if (!window.confirm(`Put ${b.moves.length} photos back where they were and restore their old names? (Batch from ${when}.)`)) return;
   state.busy = true;
   $('#undoBtn').disabled = true;
-  let bad = 0;
-  for (const m of b.moves) {
-    try { await state.be.moveFile(m.id, m.to, m.from, m.oldName); } catch { bad += 1; }
+  try {
+    try {
+      await state.be.ready?.();
+    } catch (e) {
+      say(e.message);
+      return;
+    }
+    const when = new Date(b.time).toLocaleString();
+    const who = b.user ? ` by ${b.user}` : '';
+    if (!window.confirm(`Put ${b.moves.length} photos back where they were and restore their old names? (Batch from ${when}${who}.)`)) return;
+    const failed = [];
+    for (const m of b.moves) {
+      try { await state.be.moveFile(m.id, m.to, m.from, m.oldName); } catch (e) { failed.push({ move: m, error: e.message }); }
+    }
+    if (failed.length) {
+      b.moves = failed.map((f) => f.move);
+      setLog(log);
+    } else {
+      setLog(log.slice(1));
+    }
+    let refreshError = null;
+    try {
+      await loadLists();
+      renderPanel();
+      await loadFolder();
+    } catch (e) {
+      refreshError = e.message;
+    }
+    let text;
+    if (failed.length) {
+      const shown = failed.slice(0, 10).map((f) => f.move.newName).join(', ');
+      const more = failed.length > 10 ? ` and ${failed.length - 10} more` : '';
+      text = `Undo finished. ${failed.length} photo${failed.length === 1 ? '' : 's'} could not be moved back: ${shown}${more}. First error: ${failed[0].error}. Press Undo to try those again.`;
+    } else {
+      text = `Undo finished. ${b.moves.length} photos are back.`;
+    }
+    if (refreshError) text += ` The list could not refresh: ${refreshError}. Reload the page to see the current folders.`;
+    say(text);
+  } finally {
+    state.busy = false;
+    refreshUndo();
   }
-  state.busy = false;
-  setLog(log.slice(1));
-  await loadLists();
-  renderPanel();
-  await loadFolder();
-  refreshUndo();
-  say(bad ? `Undo finished. ${bad} photos could not be moved back.` : `Undo finished. ${b.moves.length} photos are back.`);
 }
 
 /* ---------- events ---------- */
