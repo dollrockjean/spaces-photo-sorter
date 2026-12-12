@@ -1,0 +1,122 @@
+// Sign-in and token renewal in drive.js, with a fake Google sign-in client and a fake fetch. No network.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createDriveBackend } from '../drive.js';
+
+function reply(status, body) {
+  return { ok: status >= 200 && status < 300, status, statusText: `status ${status}`, headers: { get: () => null }, json: async () => body };
+}
+
+// A fake Google Identity client. `answer` decides what each token request does.
+function fakeGoogle(answer) {
+  const g = { requests: [], revoked: [], clients: [] };
+  g.accounts = {
+    oauth2: {
+      initTokenClient(cfg) {
+        const client = {
+          cfg,
+          requestAccessToken({ prompt }) {
+            const n = g.requests.length + 1;
+            g.requests.push(prompt);
+            setTimeout(() => answer(cfg, n, prompt), 0);
+          },
+        };
+        g.clients.push(client);
+        return client;
+      },
+      revoke(t) { g.revoked.push(t); },
+    },
+  };
+  globalThis.window = { google: g };
+  globalThis.google = g;
+  return g;
+}
+
+function backend(routes) {
+  const calls = [];
+  const fetchFn = async (url, opts) => {
+    calls.push({ url, auth: opts.headers.Authorization, method: opts.method || 'GET' });
+    return routes(url, opts, calls.length);
+  };
+  return { be: createDriveBackend({ fetchFn, sleep: async () => {} }), calls };
+}
+
+const okToken = (name) => (cfg) => cfg.callback({ access_token: name, expires_in: 3600 });
+
+test('sign in asks Google once and then uses the token', async () => {
+  const g = fakeGoogle(okToken('tok1'));
+  const { be, calls } = backend(() => reply(200, { user: { emailAddress: 'a@b.c' } }));
+  assert.deepEqual(await be.signIn(), { email: 'a@b.c' });
+  assert.equal(g.requests.length, 1);
+  assert.equal(calls[0].auth, 'Bearer tok1');
+});
+
+test('three parallel requests that all get a 401 share ONE renewal', async () => {
+  let n = 0;
+  const g = fakeGoogle((cfg) => cfg.callback({ access_token: `tok${++n}`, expires_in: 3600 }));
+  const { be, calls } = backend((url, opts) => {
+    if (url.includes('/about')) return reply(200, { user: { emailAddress: 'a@b.c' } });
+    return opts.headers.Authorization === 'Bearer tok1' ? reply(401, { error: { message: 'expired' } }) : reply(200, { files: [] });
+  });
+  await be.signIn();
+  const out = await Promise.all([be.listFolder('a'), be.listFolder('b'), be.listFolder('c')]);
+  assert.equal(out.length, 3);
+  assert.equal(g.requests.length, 2, 'one sign-in plus one shared renewal');
+  assert.ok(calls.filter((c) => c.auth === 'Bearer tok2').length >= 3);
+});
+
+test('a renewal that fails says so in plain words and does not hang', async () => {
+  fakeGoogle((cfg, n) => (n === 1 ? cfg.callback({ access_token: 'tok1', expires_in: 3600 }) : cfg.error_callback({ type: 'popup_failed_to_open' })));
+  const { be } = backend((url) => (url.includes('/about') ? reply(200, { user: { emailAddress: 'a@b.c' } }) : reply(401, { error: { message: 'expired' } })));
+  await be.signIn();
+  await assert.rejects(be.listFolder('a'), /sign-in ran out/);
+});
+
+test('a move whose sign-in ran out is not checked with a second Drive call', async () => {
+  fakeGoogle((cfg, n) => (n === 1 ? cfg.callback({ access_token: 'tok1', expires_in: 3600 }) : cfg.error_callback({ type: 'popup_closed' })));
+  const { be, calls } = backend((url) => (url.includes('/about') ? reply(200, { user: { emailAddress: 'a@b.c' } }) : reply(401, { error: { message: 'expired' } })));
+  await be.signIn();
+  const before = calls.length;
+  await assert.rejects(be.moveFile('f', 'FROM', 'TO', 'New_01.jpg'), /sign-in ran out/);
+  assert.equal(calls.length - before, 1, 'only the move itself was sent');
+});
+
+test('signing out while a renewal waits rejects it, and the next sign-in asks Google again', async () => {
+  let hold = true;
+  const g = fakeGoogle((cfg, n) => { if (n === 1) cfg.callback({ access_token: 'tok1', expires_in: 3600 }); else if (!hold) cfg.callback({ access_token: 'tok9', expires_in: 3600 }); });
+  const { be } = backend((url) => (url.includes('/about') ? reply(200, { user: { emailAddress: 'a@b.c' } }) : reply(401, { error: { message: 'expired' } })));
+  await be.signIn();
+  const waiting = be.listFolder('a'); // 401, renewal never answered
+  await new Promise((r) => setTimeout(r, 20));
+  be.signOut();
+  await assert.rejects(waiting, /sign-in ran out/);
+  hold = false;
+  const asked = g.requests.length;
+  await be.signIn();
+  assert.equal(g.requests.length, asked + 1, 'a fresh sign-in is not stuck behind the old renewal');
+});
+
+test('an answer that is cut off is retried, not shown as a raw error', async () => {
+  fakeGoogle(okToken('tok1'));
+  let tries = 0;
+  const { be } = backend((url) => {
+    if (url.includes('/about')) return reply(200, { user: { emailAddress: 'a@b.c' } });
+    tries += 1;
+    if (tries === 1) return { ok: true, status: 200, statusText: 'OK', headers: { get: () => null }, json: async () => { throw new TypeError('terminated'); } };
+    return reply(200, { files: [] });
+  });
+  await be.signIn();
+  assert.deepEqual((await be.listFolder('a')).files, []);
+  assert.equal(tries, 2);
+});
+
+test('ready() renews a sign-in that is about to run out, and leaves a fresh one alone', async () => {
+  let n = 0;
+  const g = fakeGoogle((cfg) => cfg.callback({ access_token: `tok${++n}`, expires_in: n === 1 ? 300 : 3600 }));
+  const { be } = backend(() => reply(200, { user: { emailAddress: 'a@b.c' } }));
+  await be.signIn(); // token 1 lasts 5 minutes: inside the 10-minute window
+  await be.ready();
+  assert.equal(g.requests.length, 2);
+  await be.ready(); // token 2 lasts an hour
+  assert.equal(g.requests.length, 2);
+});

@@ -56,6 +56,7 @@ export function createDriveBackend({ fetchFn = (...a) => fetch(...a), sleep = (m
   let tokenClient = null;
   let pending = null;
   let refreshing = null; // one shared refresh, so parallel moves never ask Google twice
+  let gen = 0; // bumps on sign-in and sign-out, so a late answer from an old sign-in client is ignored
 
   function requestToken(prompt) {
     if (refreshing) return refreshing;
@@ -81,7 +82,9 @@ export function createDriveBackend({ fetchFn = (...a) => fetch(...a), sleep = (m
     try {
       await requestToken('');
     } catch {
-      throw new Error('Your Google sign-in ran out. Reload the page and sign in again.');
+      const err = new Error('Your Google sign-in ran out. Reload the page and sign in again.');
+      err.auth = true; // callers must not try more Drive calls with this sign-in
+      throw err;
     }
   }
 
@@ -106,7 +109,16 @@ export function createDriveBackend({ fetchFn = (...a) => fetch(...a), sleep = (m
         if (token === used) await renew(); // else another request already renewed it
         return api(path, { once, ...opts }, true);
       }
-      if (res.ok) return res.status === 204 ? null : res.json();
+      if (res.ok) {
+        if (res.status === 204) return null;
+        try {
+          return await res.json();
+        } catch {
+          // The answer was cut off, or the 30 s limit hit while reading it: same as a lost answer.
+          if (!once && attempt < RETRIES) { await sleep(retryDelay(attempt)); continue; }
+          throw new Error('Google Drive sent an answer that could not be read. Check the internet connection and try again.');
+        }
+      }
       let msg = res.statusText;
       let reason = '';
       try {
@@ -137,10 +149,12 @@ export function createDriveBackend({ fetchFn = (...a) => fetch(...a), sleep = (m
   return {
     async signIn() {
       await loadGis();
+      const mine = ++gen;
       tokenClient = google.accounts.oauth2.initTokenClient({
         client_id: config.CLIENT_ID,
         scope: SCOPE,
         callback: (resp) => {
+          if (mine !== gen) return; // a late answer from before sign-out or a newer sign-in
           if (resp.error) pending?.reject(new Error(callbackMessage(resp)));
           else {
             token = resp.access_token;
@@ -148,7 +162,7 @@ export function createDriveBackend({ fetchFn = (...a) => fetch(...a), sleep = (m
             pending?.resolve();
           }
         },
-        error_callback: (err) => pending?.reject(new Error(signInMessage(err))),
+        error_callback: (err) => { if (mine === gen) pending?.reject(new Error(signInMessage(err))); },
       });
       await requestToken('select_account');
       const about = await api('/about?fields=user(emailAddress)');
@@ -163,6 +177,9 @@ export function createDriveBackend({ fetchFn = (...a) => fetch(...a), sleep = (m
 
     signOut() {
       if (token) google.accounts.oauth2.revoke(token);
+      gen += 1;
+      pending?.reject(new Error('Signed out.'));
+      refreshing = null;
       token = null;
       expiresAt = 0;
       tokenClient = null;
@@ -230,6 +247,7 @@ export function createDriveBackend({ fetchFn = (...a) => fetch(...a), sleep = (m
       } catch (e) {
         // The answer may have been lost after Drive already made the move. Check before calling it failed,
         // so the file is logged for Undo and never renamed a second time.
+        if (e.auth) throw e; // sign-in is gone: a second Drive call would only open a second Google window
         let now = null;
         try { now = await api(`/files/${id}?fields=parents,name&supportsAllDrives=true`); } catch { /* keep the first error */ }
         if (now?.parents?.includes(toParent) && now.name === newName) return;
