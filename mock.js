@@ -17,7 +17,7 @@ export function createMockBackend() {
   const addFile = (name, parent, hue) => {
     const id = `p${++seq}`;
     const video = name.toLowerCase().endsWith('.mp4');
-    add(id, name, parent, { mimeType: video ? 'video/mp4' : 'image/jpeg', thumb: thumb(name, hue) });
+    add(id, name, parent, { mimeType: video ? 'video/mp4' : 'image/jpeg', thumb: thumb(name, hue), ...(video ? { link: 'https://drive.google.com/' } : {}) });
     return id;
   };
 
@@ -66,7 +66,7 @@ export function createMockBackend() {
       return {
         folders: kids.filter((n) => n.folder).map(({ id: i, name }) => ({ id: i, name })),
         files: kids.filter((n) => !n.folder).map((n) => ({
-          id: n.id, name: n.name, mimeType: n.mimeType, parent: id, thumb: n.thumb,
+          id: n.id, name: n.name, mimeType: n.mimeType, parent: id, thumb: n.thumb, link: n.link,
         })),
       };
     },

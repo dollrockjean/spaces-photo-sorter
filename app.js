@@ -74,6 +74,7 @@ async function onSignIn() {
     $('#signin').hidden = true;
     $('#app').hidden = false;
     $('#who').textContent = state.user.email;
+    $('#who').title = state.user.email;
     await loadLists();
     renderPanel();
     await openPath(await pathTo(config.START_FOLDER_ID));
@@ -169,7 +170,7 @@ function renderGrid() {
     return;
   }
   grid.innerHTML = state.files.map((f) => `
-    <button type="button" class="photo" data-id="${esc(f.id)}" aria-pressed="false">
+    <button type="button" class="photo" data-id="${esc(f.id)}" title="${esc(f.name)}" aria-pressed="false">
       ${f.thumb
     ? `<img src="${esc(f.thumb)}" alt="" loading="lazy" referrerpolicy="no-referrer">`
     : `<span class="nothumb">${esc(extOf(f.name).toUpperCase() || 'FILE')}</span>`}
@@ -202,6 +203,7 @@ function updateCard(id) {
   const tag = $('.tag', el);
   tag.hidden = !s;
   tag.textContent = s ? labelOf(s.a) : '';
+  tag.title = tag.textContent;
 }
 
 function refreshSelection() {
@@ -321,9 +323,10 @@ function syncPanel() {
     document.querySelectorAll('[data-version]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.version === state.version)));
     document.querySelectorAll('[data-type]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.type === state.type)));
     const ready = !!clientFolder() && !!projectType();
+    if (!n || !ready) state.hoverCat = null; // the room buttons are off now, so drop the stale preview
     document.querySelectorAll('[data-folder]').forEach((b) => { b.disabled = !n || !ready; });
     $('#hint').textContent = !clientFolder()
-      ? 'Pick the client-house first.'
+      ? (state.clientId === NEW ? 'Type the client name and address.' : 'Pick the client-house first.')
       : !projectType()
         ? 'Pick the project type.'
         : !n ? 'Select photos, then tap the room.' : '';
@@ -606,6 +609,7 @@ async function undoLast() {
       await state.be.ready?.();
     } catch (e) {
       say(e.message);
+      window.alert(e.message); // the status line is for screen readers only, so errors also pop up
       return;
     }
     const when = new Date(b.time).toLocaleString();
@@ -639,6 +643,7 @@ async function undoLast() {
     }
     if (refreshError) text += ` The list could not refresh: ${refreshError}. Reload the page to see the current folders.`;
     say(text);
+    if (failed.length || refreshError) window.alert(text);
   } finally {
     state.busy = false;
     refreshUndo();
@@ -670,12 +675,12 @@ function wire() {
   });
   $('#selNone').addEventListener('click', () => { state.selected.clear(); refreshSelection(); });
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && !$('#review').open && state.selected.size) { state.selected.clear(); refreshSelection(); }
+    if (e.key === 'Escape' && !$('#review').open && !e.target.closest?.('input, select, textarea') && state.selected.size) { state.selected.clear(); refreshSelection(); }
   });
 
   $('#crumbs').addEventListener('click', (e) => {
     const b = e.target.closest('button[data-i]');
-    if (b) openPath(state.cwd.slice(0, Number(b.dataset.i) + 1));
+    if (b && !b.hasAttribute('aria-current')) openPath(state.cwd.slice(0, Number(b.dataset.i) + 1));
   });
   $('#grid').addEventListener('click', (e) => {
     const b = e.target.closest('.pickgrid button[data-id]');
