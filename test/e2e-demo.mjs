@@ -262,6 +262,16 @@ test('e) Unknown moves nothing', async () => {
 
 test('g) the video tile can be selected and sorted as Drone Video', async () => {
   const id = await idOf('DJI_0231.MP4');
+  // "Open in Drive" must be a real, Tab-reachable link: has an href and is not nested in a button.
+  const link = await page.evaluate(() => {
+    const a = document.querySelector('#grid a.open');
+    return a && { href: a.getAttribute('href'), inButton: !!a.closest('button'), nestedInGrid: document.querySelectorAll('#grid button a').length, tabindex: a.tabIndex };
+  });
+  assert.ok(link, 'video tile has an Open in Drive link');
+  assert.ok(link.href, 'link has an href');
+  assert.equal(link.inButton, false);
+  assert.equal(link.nestedInGrid, 0, 'no <a> inside any <button> in the grid');
+  assert.ok(link.tabindex >= 0, 'link is keyboard-focusable');
   await pickPhotos(['DJI_0231.MP4']);
   await setFinished({ client: JACH, type: 'Main House', version: 'web' });
   await category('Drone Video');
@@ -290,6 +300,39 @@ test('c) the print folder goes to Sorted > Prints > client > type > room', async
   const dir = `${SORTED} > Prints > ${JACH} > Pool House > Interior > Living Areas`;
   for (let i = 0; i < 4; i += 1) {
     assert.deepEqual(await where(ids[i]), { name: `Jachowicz_PoolHouse_LivingAreas_0${i + 1}.jpg`, dir });
+  }
+});
+
+test('phone width (375x812): no sideways scroll, Move bar does not cover the panel', { timeout: 60000 }, async () => {
+  const ctx = await browser.newContext({ viewport: { width: 375, height: 812 }, reducedMotion: 'reduce' });
+  const p = await ctx.newPage();
+  try {
+    await p.route(/^https?:\/\/(?!127\.0\.0\.1)/, (r) => r.fulfill({ status: 200, contentType: 'text/css', body: '' }));
+    await p.goto(`${origin}/index.html?demo=1`);
+    await p.locator('#grid .pickgrid').waitFor();
+    await p.locator('#grid .pickgrid button', { hasText: 'Patrick (Photos to Sort)' }).click();
+    await p.locator('#grid .photo').first().waitFor();
+    await p.locator('#grid .photo').first().click();
+    const noSideways = () => p.evaluate(() => ({ sw: document.documentElement.scrollWidth, iw: window.innerWidth }));
+    let m = await noSideways();
+    assert.ok(m.sw <= m.iw, `sideways scroll with a photo selected: ${m.sw} > ${m.iw}`);
+    await p.click('[data-mode="finished"]');
+    await p.selectOption('#clientSel', { label: JACH });
+    await p.click('[data-type="Main House"]');
+    await p.click('[data-folder="Kitchen"]');
+    await p.locator('#stagedBar').waitFor({ state: 'visible' });
+    m = await noSideways();
+    assert.ok(m.sw <= m.iw, `sideways scroll with the Move bar showing: ${m.sw} > ${m.iw}`);
+    await p.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    const r = await p.evaluate(() => {
+      const bar = document.querySelector('#stagedBar').getBoundingClientRect();
+      const btns = [...document.querySelectorAll('#panel button')].filter((b) => b.getBoundingClientRect().height);
+      const last = btns[btns.length - 1].getBoundingClientRect();
+      return { barTop: bar.top, lastBottom: last.bottom };
+    });
+    assert.ok(r.lastBottom <= r.barTop + 1, `Move bar covers the panel's last button (bar top ${r.barTop}, button bottom ${r.lastBottom})`);
+  } finally {
+    await ctx.close();
   }
 });
 

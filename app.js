@@ -170,18 +170,17 @@ function renderGrid() {
     return;
   }
   grid.innerHTML = state.files.map((f) => `
-    <button type="button" class="photo" data-id="${esc(f.id)}" title="${esc(f.name)}" aria-pressed="false">
+    <div class="tile"><button type="button" class="photo" data-id="${esc(f.id)}" title="${esc(f.name)}" aria-pressed="false">
       ${f.thumb
     ? `<img src="${esc(f.thumb)}" alt="" loading="lazy" referrerpolicy="no-referrer">`
     : `<span class="nothumb">${esc(extOf(f.name).toUpperCase() || 'FILE')}</span>`}
       <span class="check" aria-hidden="true"></span>
       <span class="fname">${esc(f.name)}</span>
-      ${f.mimeType?.startsWith('video/') && f.link
-    ? `<a class="open" href="${esc(f.link)}" target="_blank" rel="noopener" title="Open or download in Google Drive">Open in Drive</a>`
-    : ''}
       <span class="tag" hidden></span>
-    </button>`).join('');
-  cards = new Map([...grid.children].map((el) => [el.dataset.id, el]));
+    </button>${f.mimeType?.startsWith('video/') && f.link
+    ? `<a class="open" href="${esc(f.link)}" target="_blank" rel="noopener" title="Open or download in Google Drive">Open in Drive</a>`
+    : ''}</div>`).join('');
+  cards = new Map([...grid.querySelectorAll('.photo')].map((el) => [el.dataset.id, el]));
   state.files.forEach((f) => updateCard(f.id));
 }
 
@@ -653,7 +652,7 @@ async function undoLast() {
 /* ---------- events ---------- */
 function wire() {
   $('#grid').addEventListener('click', (e) => {
-    if (e.target.closest('a.open')) return; // "Open in Drive" link: don't toggle selection
+    // "Open in Drive" link is a sibling of the .photo button, so it never reaches the code below
     const el = e.target.closest('.photo');
     if (!el) return;
     const id = el.dataset.id;
