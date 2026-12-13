@@ -1,0 +1,18 @@
+# Auto-added (Mac Token Optimization parity 2026-12-02)
+node_modules/
+target/
+dist/
+build/
+.next/
+__pycache__/
+*.pyc
+.venv/
+venv/
+*.lock
+package-lock.json
+runs/*.log
+runs/*.out
+*.bin
+*.exe
+*.dll
+*.pdb
