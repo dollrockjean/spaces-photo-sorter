@@ -58,6 +58,7 @@ export function createMockBackend() {
     signOut() {},
     async folderInfo(id) {
       const n = nodes.get(id);
+      if (!n) { const e = new Error(`Google Drive said: File not found: ${id}.`); e.status = 404; throw e; }
       return { id, name: n.name, parent: n.parent };
     },
     async listFolder(id) {

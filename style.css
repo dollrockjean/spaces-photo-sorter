@@ -56,7 +56,7 @@ button.ghost:hover:not(:disabled) { background: var(--pine-tint); }
 .demo { background: var(--ink); color: var(--bg); text-align: center; padding: 6px 12px; font-size: 0.9rem; }
 .top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 20px; background: var(--surface); border-bottom: 1px solid var(--line); }
 .top h1 { font-size: 1.15rem; font-weight: 700; }
-.top-right { display: flex; align-items: center; gap: 12px; }
+.top-right { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
 .who { color: var(--muted); font-size: 0.9rem; max-width: 40vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* layout */
@@ -88,7 +88,9 @@ button.ghost:hover:not(:disabled) { background: var(--pine-tint); }
 .photo.done img, .photo.done .nothumb { opacity: 0.4; }
 .photo .tag { position: absolute; top: 6px; right: 6px; max-width: calc(100% - 40px); padding: 2px 8px; border-radius: 10px; line-height: 1.3; text-align: right; background: var(--pine-tint); color: var(--pine-dark); font-size: 0.72rem; font-weight: 700; overflow-wrap: anywhere; }
 .photo.done[data-kind='unknown'] .tag { background: #f1dcc9; color: #7a3014; }
-.tile .open { position: absolute; left: 6px; bottom: 26px; padding: 3px 9px; border-radius: 99px; background: #fff; color: var(--pine-dark); font-size: 0.72rem; font-weight: 700; text-decoration: none; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3); }
+.tile .open { position: absolute; left: 6px; bottom: 26px; display: inline-flex; align-items: center; min-height: 28px; padding: 3px 10px; border-radius: 99px; background: #fff; color: var(--pine-dark); font-size: 0.72rem; font-weight: 700; text-decoration: none; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3); }
+/* fingers need a 44px target (the mouse is fine with 28px, which keeps the photo visible) */
+@media (pointer: coarse) { .tile .open { min-height: 44px; padding: 0 14px; } }
 .tile .open:focus-visible { outline: 3px solid var(--pine); outline-offset: 2px; }
 .empty { grid-column: 1 / -1; padding: 40px 12px; color: var(--muted); }
 
@@ -149,7 +151,7 @@ dialog h2 { margin-bottom: 4px; }
   .grid { grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); }
   .who { display: none; }
   /* on small tiles the link sits under the photo, not over a wrapped tag */
-  .tile .open { position: static; display: block; margin: 4px 6px 0; width: fit-content; }
+  .tile .open { position: static; display: flex; margin: 4px 6px 0; width: fit-content; min-height: 44px; padding: 0 14px; }
 }
 @media (max-width: 380px) {
   .seg button { font-size: 0.8rem; padding: 8px 2px; min-height: 44px; overflow-wrap: anywhere; white-space: normal; }

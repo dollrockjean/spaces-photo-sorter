@@ -32,6 +32,22 @@ export function callbackMessage(resp) {
   return resp?.error_description || resp?.error || 'Sign-in did not finish. Click Sign in again.';
 }
 
+// Google's sign-in window lets people untick the Drive box. The answer then has a token without Drive access,
+// and every Drive call would fail later with a confusing error, so check the granted scopes up front.
+// (An answer without a scope list is taken as granted.)
+export function missingDriveAccess(resp) {
+  if (typeof resp?.scope !== 'string') return false;
+  return !resp.scope.split(/\s+/).includes(SCOPE);
+}
+export const NO_DRIVE_BOX = 'Google sign-in did not give the photo sorter access to Drive. Click Sign in again and tick the box that lets it see and edit your Google Drive files.';
+
+// True when Drive refused because this Google account cannot open the file or folder (not found or no permission),
+// as opposed to a lost connection or a rate limit.
+export function isNoAccess(err) {
+  if (err?.status === 404) return true;
+  return err?.status === 403 && !RATE_REASONS.includes(err.reason || '');
+}
+
 const TIMEOUT_MS = 30000; // one Drive request
 const SIGNIN_TIMEOUT_MS = 120000; // the Google window
 const RETRIES = 4;
@@ -130,7 +146,10 @@ export function createDriveBackend({ fetchFn = (...a) => fetch(...a), sleep = (m
         await sleep(retryDelay(attempt, res.headers?.get?.('Retry-After')));
         continue;
       }
-      throw new Error(`Google Drive said: ${msg || `error ${res.status}`}`);
+      const err = new Error(`Google Drive said: ${msg || `error ${res.status}`}`);
+      err.status = res.status;
+      err.reason = reason;
+      throw err;
     }
   }
 
@@ -156,6 +175,7 @@ export function createDriveBackend({ fetchFn = (...a) => fetch(...a), sleep = (m
         callback: (resp) => {
           if (mine !== gen) return; // a late answer from before sign-out or a newer sign-in
           if (resp.error) pending?.reject(new Error(callbackMessage(resp)));
+          else if (missingDriveAccess(resp)) pending?.reject(new Error(NO_DRIVE_BOX));
           else {
             token = resp.access_token;
             expiresAt = Date.now() + (Number(resp.expires_in) || 3600) * 1000;

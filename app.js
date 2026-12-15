@@ -1,11 +1,13 @@
 import { config } from './config.js';
 import {
-  GROUPS, PROJECT_TYPES, clientFolderName, extOf, prefixFor, buildName, nextNumber, typeToken, clientToken,
+  GROUPS, PROJECT_TYPES, clientFolderName, extOf, prefixFor, buildName, nextNumber, renumberIfTaken, typeToken, clientToken,
 } from './names.js';
+import { isNoAccess } from './drive.js';
 
 const params = new URLSearchParams(location.search);
 const demo = params.has('demo');
 const LOG_KEY = 'sdh-sorter-log';
+const LABELS_KEY = 'sdh-sorter-labels'; // + ":" + the signed-in email; per tab (sessionStorage)
 const ROOT_NAME = 'SDH Project Photos';
 const NEW = '__new';
 
@@ -64,6 +66,32 @@ const setLog = (log) => {
   storageBad = !writeLog(memoryLog);
 };
 
+/* ---------- labels not moved yet (kept for this tab, so a reload or a new sign-in does not lose them) ---------- */
+const labelsKey = () => `${LABELS_KEY}:${state.user?.email || ''}`;
+function saveLabels() {
+  if (!state.user) return;
+  try {
+    if (state.staged.size) sessionStorage.setItem(labelsKey(), JSON.stringify([...state.staged.values()]));
+    else sessionStorage.removeItem(labelsKey());
+  } catch { /* storage blocked or full: labels just won't survive a reload */ }
+}
+function restoreLabels() {
+  let list;
+  try { list = JSON.parse(sessionStorage.getItem(labelsKey()) || '[]'); } catch { return 0; }
+  if (!Array.isArray(list)) return 0;
+  let n = 0;
+  for (const s of list) {
+    if (s?.file?.id && s.file.parent && s.a?.kind) { state.staged.set(s.file.id, s); n += 1; }
+  }
+  return n;
+}
+
+// Plain words when Drive refuses because this account has no access (wrong Google account, or not shared).
+function plainError(e, what = 'this folder') {
+  if (!isNoAccess(e)) return e.message;
+  return `This Google account (${state.user?.email || 'unknown'}) cannot open ${what} in Drive. Sign out, then sign in with the account SDH Project Photos is shared with, or ask the folder's owner to share it with this account.`;
+}
+
 /* ---------- start up ---------- */
 async function boot() {
   $('#signinBtn').addEventListener('click', onSignIn);
@@ -79,19 +107,29 @@ async function boot() {
 
 async function onSignIn() {
   $('#signinError').hidden = true;
+  state.staged = new Map();
+  state.selected.clear();
   try {
     state.be = demo
       ? (await import('./mock.js')).createMockBackend()
       : (await import('./drive.js')).createDriveBackend();
     state.user = await state.be.signIn();
+    const kept = restoreLabels();
     $('#signin').hidden = true;
     $('#app').hidden = false;
     $('#who').textContent = state.user.email;
     $('#who').title = state.user.email;
-    await loadLists();
+    let start;
+    try {
+      await loadLists();
+      start = await startPath();
+    } catch (e) {
+      throw new Error(plainError(e, 'the SDH Project Photos folders'));
+    }
     renderPanel();
-    await openPath(await pathTo(config.START_FOLDER_ID));
+    await openPath(start, { push: 'replace' });
     refreshUndo();
+    if (kept) say(`${kept} photo${kept === 1 ? '' : 's'} still labeled from before. Press Move when ready.`);
   } catch (e) {
     $('#signin').hidden = false;
     $('#app').hidden = true;
@@ -99,6 +137,44 @@ async function onSignIn() {
     el.textContent = e.message;
     el.hidden = false;
   }
+}
+
+function onSignOut() {
+  if (state.busy) return;
+  const n = state.staged.size;
+  if (n && !window.confirm(`${n} photo${n === 1 ? ' is' : 's are'} labeled but not moved yet. Sign out anyway? Those labels will be dropped.`)) return;
+  state.staged.clear();
+  saveLabels();
+  try { state.be?.signOut?.(); } catch { /* already signed out at Google's end */ }
+  loadSeq += 1; // a folder still loading must not draw into the next session
+  state.be = null;
+  state.user = null;
+  state.cwd = [];
+  state.folders = [];
+  state.files = [];
+  state.others = [];
+  state.selected.clear();
+  state.anchor = null;
+  cards = new Map();
+  if ($('#review').open) $('#review').close();
+  $('#grid').innerHTML = '';
+  $('#who').textContent = '';
+  $('#app').hidden = true;
+  $('#signin').hidden = false;
+  $('#signinError').hidden = true;
+  say('Signed out.');
+}
+
+// The folder in the address (#f=ID) if it is inside SDH Project Photos, else the usual start folder.
+async function startPath() {
+  const want = folderInHash();
+  if (want && want !== config.START_FOLDER_ID) {
+    try {
+      const chain = await pathTo(want);
+      if (chain[0]?.id === config.ROOT_FOLDER_ID) return chain;
+    } catch { /* gone, or no access: open the start folder instead */ }
+  }
+  return pathTo(config.START_FOLDER_ID);
 }
 
 async function loadLists() {
@@ -125,20 +201,36 @@ async function pathTo(id) {
 }
 
 /* ---------- browsing ---------- */
-async function openPath(cwd) {
+// Each folder gets its own browser history entry and address (#f=ID), so Back and Forward move between folders
+// and a reload opens the same folder again.
+const folderInHash = () => new URLSearchParams(location.hash.slice(1)).get('f');
+const urlFor = (id) => `${location.pathname}${location.search}#f=${encodeURIComponent(id)}`;
+
+// push: true adds a history entry, 'replace' rewrites the current one, false leaves history alone (Back/Forward).
+// gesture: opened by a click, so a sign-in about to run out can be renewed while Google may still open its window.
+async function openPath(cwd, { push = true, gesture = false } = {}) {
   state.cwd = cwd;
-  await loadFolder();
+  const id = cwd[cwd.length - 1].id;
+  const entry = { cwd: cwd.map(({ id: i, name }) => ({ id: i, name })) };
+  try {
+    if (push === 'replace' || (push && history.state?.cwd?.at(-1)?.id === id)) history.replaceState(entry, '', urlFor(id));
+    else if (push) history.pushState(entry, '', urlFor(id));
+  } catch { /* history blocked (rare sandboxed frames): browsing still works */ }
+  return loadFolder({ gesture });
 }
 
 let loadSeq = 0;
 
 // Returns true when the folder loaded, false when it did not (the error is shown in the grid).
 // An older load that a newer click has replaced quietly steps aside and counts as fine.
-async function loadFolder() {
+async function loadFolder({ gesture = false } = {}) {
   const mine = ++loadSeq;
+  // Must run before the first await so it still counts as part of the click.
+  const renewing = gesture ? state.be.ready?.() : null;
   const here = state.cwd[state.cwd.length - 1];
   $('#grid').innerHTML = '<p class="empty">Loading photos…</p>';
   try {
+    await renewing;
     const { folders, files, others } = await state.be.listFolder(here.id);
     if (mine !== loadSeq) return true;
     state.folders = folders;
@@ -154,7 +246,7 @@ async function loadFolder() {
     cards = new Map();
     renderCrumbs();
     syncAll();
-    $('#grid').innerHTML = `<p class="empty error">${esc(e.message)}</p>`;
+    $('#grid').innerHTML = `<p class="empty error">${esc(plainError(e))}</p>`;
     return false;
   }
   state.selected.clear();
@@ -397,6 +489,7 @@ function syncStaged() {
   const all = [...state.staged.values()];
   const moving = all.filter((s) => s.a.kind !== 'unknown').length;
   const unk = all.length - moving;
+  saveLabels(); // every label change passes through here
   bar.hidden = !moving;
   $('#stagedText').textContent = `${moving} photo${moving === 1 ? '' : 's'} labeled but NOT moved yet${unk ? ` (${unk} unknown)` : ''}. Press the button to create the folders and move them.`;
 }
@@ -455,13 +548,26 @@ async function buildPlan() {
     dirCache.set(key, names);
     return names;
   }
+  // Is the labeled photo still in the folder it was labeled in? Someone else may have sorted or deleted it since
+  // (or the labels came back after a reload). One listing per source folder.
+  const srcCache = new Map();
+  async function current(file) {
+    if (!srcCache.has(file.parent)) {
+      srcCache.set(file.parent, state.be.listFolder(file.parent).then((l) => new Map(l.files.map((f) => [f.id, f]))));
+    }
+    return (await srcCache.get(file.parent)).get(file.id) || null;
+  }
   const counters = new Map();
   const items = [];
+  const gone = [];
   let unknown = 0;
   for (const { file, a } of state.staged.values()) {
     if (a.kind === 'unknown') { unknown += 1; continue; }
+    const now = await current(file);
+    if (!now) { gone.push(file); continue; }
+    const name = now.name; // renamed by someone meanwhile: Undo must restore the name it has now
     if (a.kind === 'construction') {
-      items.push({ id: file.id, from: file.parent, oldName: file.name, newName: file.name, base: 'root', path: [config.UNFINISHED_NAME, a.target] });
+      items.push({ id: file.id, from: file.parent, oldName: name, newName: name, base: 'root', path: [config.UNFINISHED_NAME, a.target] });
       continue;
     }
     const path = [...(a.root ? [a.root] : []), a.clientFolder, a.type, a.group, a.cat.folder];
@@ -469,15 +575,44 @@ async function buildPlan() {
     const key = path.join('\u0001');
     const n = counters.get(key) ?? nextNumber(await dirNames(path), prefix);
     counters.set(key, n + 1);
-    items.push({ id: file.id, from: file.parent, oldName: file.name, newName: buildName(prefix, n, extOf(file.name)), base: 'sorted', path });
+    const ext = extOf(name);
+    items.push({ id: file.id, from: file.parent, oldName: name, newName: buildName(prefix, n, ext), base: 'sorted', path, prefix, n, ext });
   }
-  return { items, unknown };
+  return { items, unknown, gone };
 }
+
+// Right before moving: re-read each destination folder and, if someone else has added photos with the planned
+// numbers since the review, move this batch on to the next free numbers. Returns how many names changed.
+async function recheckNumbers(items, dest) {
+  const byDest = new Map();
+  for (const it of items) {
+    if (it.base !== 'sorted') continue;
+    const key = destKey(it);
+    if (!byDest.has(key)) byDest.set(key, []);
+    byDest.get(key).push(it);
+  }
+  let changed = 0;
+  for (const [key, its] of byDest) {
+    const listing = await state.be.listFolder(dest.get(key));
+    const names = [...listing.files.map((f) => f.name), ...(listing.others || [])];
+    const fresh = renumberIfTaken(its, names, its[0].prefix);
+    if (!fresh) continue;
+    its.forEach((it, i) => {
+      if (it.newName !== fresh[i].name) changed += 1;
+      it.n = fresh[i].n;
+      it.newName = fresh[i].name;
+    });
+  }
+  return changed;
+}
+
+const destKey = (it) => `${it.base}\u0001${it.path.join('\u0001')}`;
 
 let plan = null;
 
 async function openReview() {
   if (state.busy) return;
+  const renewing = state.be.ready?.(); // from the click, before any await (see loadFolder)
   const dlg = $('#review');
   $('#rvList').innerHTML = '';
   $('#rvProgress').textContent = 'Checking what is already in the folders…';
@@ -487,11 +622,22 @@ async function openReview() {
   $('#rvSummary').textContent = '';
   if (!dlg.open) dlg.showModal();
   try {
+    await renewing;
     plan = await buildPlan();
   } catch (e) {
-    $('#rvProgress').textContent = e.message;
+    $('#rvProgress').textContent = plainError(e, 'one of these folders');
     $('#rvProgress').className = 'rv-progress bad';
     return;
+  }
+  let goneNote = '';
+  if (plan.gone.length) {
+    // Someone else already moved or deleted these. Drop their labels so they are never renamed a second time.
+    plan.gone.forEach((f) => state.staged.delete(f.id));
+    cards.forEach((_, id) => updateCard(id));
+    syncAll();
+    const g = plan.gone.length;
+    const shown = plan.gone.slice(0, 5).map((f) => f.name).join(', ');
+    goneNote = `${g} labeled photo${g === 1 ? ' is' : 's are'} no longer in ${g === 1 ? 'its' : 'their'} folder (moved or deleted by someone else), so ${g === 1 ? 'it was' : 'they were'} skipped and the label removed: ${shown}${g > 5 ? ` and ${g - 5} more` : ''}.`;
   }
   const groups = new Map();
   plan.items.forEach((it) => {
@@ -505,8 +651,11 @@ async function openReview() {
       <ul>${its.map((it) => `<li><span>${esc(it.oldName)}</span><span>${esc(it.newName)}</span></li>`).join('')}</ul>
     </section>`).join('');
   const n = plan.items.length;
-  $('#rvSummary').textContent = `${n} photo${n === 1 ? '' : 's'} will move. Missing folders are created. You can undo the batch afterward.`;
-  $('#rvProgress').textContent = '';
+  $('#rvSummary').textContent = n
+    ? `${n} photo${n === 1 ? '' : 's'} will move. Missing folders are created. You can undo the batch afterward.`
+    : 'Nothing left to move.';
+  $('#rvProgress').textContent = goneNote;
+  $('#rvProgress').className = goneNote ? 'rv-progress bad' : 'rv-progress';
   $('#rvApply').textContent = `Move ${n} photo${n === 1 ? '' : 's'}`;
   $('#rvApply').hidden = !n;
 }
@@ -534,6 +683,7 @@ async function applyPlan() {
   const done = [];
   const failed = [];
   let folderError = null;
+  let renumbered = 0;
   // The undo entry is saved after every move, so a closed tab never loses the record of moved photos.
   const stamp = { time: new Date().toISOString(), user: state.user.email };
   let entry = null;
@@ -554,17 +704,19 @@ async function applyPlan() {
       prog.textContent = 'Creating folders…';
       const dest = new Map();
       for (const it of plan.items) {
-        const key = `${it.base}\u0001${it.path.join('\u0001')}`;
+        const key = destKey(it);
         if (dest.has(key)) continue;
         let id = it.base === 'root' ? config.ROOT_FOLDER_ID : config.SORTED_FOLDER_ID;
         for (const seg of it.path) id = await state.be.ensureFolder(id, seg);
         dest.set(key, id);
       }
+      prog.textContent = 'Checking the numbers are still free…';
+      renumbered = await recheckNumbers(plan.items, dest);
       const queue = [...plan.items];
       const worker = async () => {
         while (queue.length) {
           const it = queue.shift();
-          const to = dest.get(`${it.base}\u0001${it.path.join('\u0001')}`);
+          const to = dest.get(destKey(it));
           let moved = false;
           try {
             await state.be.moveFile(it.id, it.from, to, it.newName);
@@ -588,6 +740,7 @@ async function applyPlan() {
     if (done.length) {
       const movedIds = new Set(done.map((d) => d.id));
       movedIds.forEach((id) => state.staged.delete(id));
+      saveLabels();
       state.files = state.files.filter((f) => !movedIds.has(f.id));
       state.selected.clear();
       try {
@@ -614,6 +767,9 @@ async function applyPlan() {
       text = `${done.length} moved.${lost} Those photos are still labeled, so you can try again.`;
     } else {
       text = `Done. ${done.length} photo${done.length === 1 ? '' : 's'} moved and renamed.`;
+    }
+    if (renumbered && done.length) {
+      text += ` Other photos were added to the same folder after you checked, so ${renumbered} name${renumbered === 1 ? '' : 's'} got the next free number instead of the one shown.`;
     }
     if (refreshError) text += ` The photos moved, but the list could not refresh: ${refreshError}. Reload the page to see the current folders.`;
     prog.textContent = text;
@@ -716,16 +872,36 @@ function wire() {
 
   $('#crumbs').addEventListener('click', (e) => {
     const b = e.target.closest('button[data-i]');
-    if (b && !b.hasAttribute('aria-current')) openPath(state.cwd.slice(0, Number(b.dataset.i) + 1));
+    if (b && !b.hasAttribute('aria-current')) openPath(state.cwd.slice(0, Number(b.dataset.i) + 1), { gesture: true });
   });
   $('#grid').addEventListener('click', (e) => {
     const b = e.target.closest('.pickgrid button[data-id]');
-    if (b) openPath([...state.cwd, { id: b.dataset.id, name: b.textContent }]);
+    if (b) openPath([...state.cwd, { id: b.dataset.id, name: b.textContent }], { gesture: true });
   });
   $('#subfolders').addEventListener('click', (e) => {
     const b = e.target.closest('button[data-id]');
-    if (b) openPath([...state.cwd, { id: b.dataset.id, name: b.textContent }]);
+    if (b) openPath([...state.cwd, { id: b.dataset.id, name: b.textContent }], { gesture: true });
   });
+  // Back and Forward between folders. An entry without a saved path (an address typed by hand) is looked up.
+  window.addEventListener('popstate', async (e) => {
+    if (!state.be || !state.user || $('#app').hidden) return;
+    const cwd = e.state?.cwd;
+    if (Array.isArray(cwd) && cwd.length && cwd.every((c) => c?.id)) { openPath(cwd, { push: false }); return; }
+    const be = state.be;
+    let path;
+    try { path = await startPath(); } catch (err) { if (state.be === be) $('#grid').innerHTML = `<p class="empty error">${esc(plainError(err))}</p>`; return; }
+    if (state.be === be) openPath(path, { push: 'replace' });
+  });
+  // A thumbnail Drive will not serve (expired link, no preview yet) becomes the plain file-type tile.
+  $('#grid').addEventListener('error', (e) => {
+    const img = e.target;
+    if (img?.tagName !== 'IMG' || !img.closest('.photo')) return;
+    const f = state.files.find((x) => x.id === img.closest('.photo').dataset.id);
+    const span = document.createElement('span');
+    span.className = 'nothumb';
+    span.textContent = (f && extOf(f.name).toUpperCase()) || 'FILE';
+    img.replaceWith(span);
+  }, true); // error events do not bubble, so listen on the way down
 
   const panel = $('#panel');
   panel.addEventListener('click', (e) => {
@@ -774,6 +950,7 @@ function wire() {
   $('#rvCancel').addEventListener('click', () => $('#review').close());
   $('#review').addEventListener('cancel', (e) => { if (state.busy) e.preventDefault(); });
   $('#undoBtn').addEventListener('click', undoLast);
+  $('#signoutBtn').addEventListener('click', onSignOut);
 
   window.addEventListener('beforeunload', (e) => {
     // Warn before leaving with labels not yet moved, or while photos are moving.

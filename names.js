@@ -67,6 +67,18 @@ export function nextNumber(existingNames, prefix) {
   return max + 1;
 }
 
+// Checked again right before the move. `planned` is one folder's photos in plan order ({ n, ext }), numbered from
+// what the folder held at review time. If someone else has since added a photo with one of those numbers (or a
+// higher one), the whole run moves up to the next free numbers. Returns the new { n, name } list, or null when
+// the planned numbers are still free.
+export function renumberIfTaken(planned, existingNames, prefix) {
+  if (!planned.length) return null;
+  const next = nextNumber(existingNames, prefix);
+  const first = Math.min(...planned.map((p) => p.n));
+  if (next <= first) return null;
+  return planned.map((p, i) => ({ n: next + i, name: buildName(prefix, next + i, p.ext) }));
+}
+
 export function findCategory(group, folder) {
   return GROUPS[group].find((c) => c.folder === folder);
 }
