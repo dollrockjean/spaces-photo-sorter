@@ -596,6 +596,10 @@ test('a broken thumbnail falls back to a file-type tile', { timeout: 60000 }, as
     assert.equal((await h.tile('IMG_4010.jpg').locator('.nothumb').innerText()).trim(), 'JPG');
     assert.equal(await h.tile('IMG_4001.jpg').locator('img').count(), 1, 'other tiles keep their picture');
     assert.match(await p.locator('#folderCount').innerText(), /1 preview could not load/);
+    // the count belongs to that folder only: the folder picker (no photos) must not repeat it
+    await p.locator('#crumbs button', { hasText: 'Pictures To Sort' }).click();
+    await p.locator('#grid .pickgrid').waitFor();
+    assert.doesNotMatch(await p.locator('#folderCount').innerText(), /preview/);
   } finally {
     await h.ctx.close();
   }
@@ -832,9 +836,13 @@ for (const moved of [true, false]) {
       await unwrapBe(p, 'moveFile');
       await p.click('#rvCancel');
       await p.locator('#review').waitFor({ state: 'hidden' });
+      assert.equal(await p.locator('#undoBtn').innerText(), 'Undo last batch (2)', 'the uncertain move is logged for Undo');
       await p.click('#undoBtn');
       await p.waitForFunction(() => /^Undo/.test(document.querySelector('#status').textContent) && !/Undoing/.test(document.querySelector('#status').textContent));
       assert.doesNotMatch(await p.locator('#status').textContent(), /could not be moved back/);
+      // Undo only counts photos it really moved back
+      if (moved) assert.match(await p.locator('#status').textContent(), /Undo finished\. 2 photos are back\.$/);
+      else assert.match(await p.locator('#status').textContent(), /Undo finished\. 1 photo is back\. 1 had never moved/);
       assert.deepEqual(await h.where(ids[0]), { name: 'IMG_4001.jpg', dir: PATRICK });
       assert.deepEqual(await h.where(ids[1]), { name: 'IMG_4002.jpg', dir: PATRICK });
       reportIf(h.errs);
@@ -890,4 +898,24 @@ test('no console errors, and a report of any cut-off text', () => {
   if (others.length) console.log('CUT-OFF TEXT:', JSON.stringify(others, null, 1));
   assert.deepEqual(problems, [], 'page console errors / page errors');
   assert.deepEqual(others, [], 'cut-off text on buttons, labels, inputs or other captions');
+});
+
+test('F) a batch where the only move is uncertain still shows it under Undo', { timeout: 60000 }, async () => {
+  const h = await fresh();
+  const p = h.p;
+  try {
+    await h.open();
+    await h.patrick();
+    const id = await h.idOf('IMG_4001.jpg');
+    await h.label(['IMG_4001.jpg']);
+    await h.review();
+    await wrapBe(p, 'moveFile', { id, move: true });
+    await p.click('#rvApply');
+    await p.waitForFunction(() => /may have moved after all/.test(document.querySelector('#rvProgress').textContent));
+    assert.match(await p.locator('#rvProgress').innerText(), /^0 moved\./);
+    assert.equal(await p.locator('#undoBtn').innerText(), 'Undo last batch (1)');
+    reportIf(h.errs);
+  } finally {
+    await h.ctx.close();
+  }
 });

@@ -168,6 +168,7 @@ function onSignOut() {
   saveLabels();
   try { state.be?.signOut?.(); } catch { /* already signed out at Google's end */ }
   loadSeq += 1; // a folder still loading must not draw into the next session
+  signSeq += 1; // nor a sign-in still loading
   state.be = null;
   state.user = null;
   state.cwd = [];
@@ -307,6 +308,7 @@ function renderCrumbs() {
 let thumbFails = 0; // previews that would not load in the folder on screen
 
 function renderGrid() {
+  thumbFails = 0;
   const grid = $('#grid');
   const pickMode = !state.files.length && state.folders.length > 0;
   $('#subfolders').classList.toggle('off', pickMode);
@@ -317,7 +319,6 @@ function renderGrid() {
     cards = new Map();
     return;
   }
-  thumbFails = 0;
   grid.innerHTML = state.files.map((f) => `
     <div class="tile"><button type="button" class="photo" data-id="${esc(f.id)}" title="${esc(f.name)}" aria-pressed="false">
       ${f.thumb
@@ -794,8 +795,8 @@ async function applyPlan() {
       } catch (e) {
         refreshError = e.message;
       }
-      refreshUndo();
     }
+    refreshUndo(); // also after a batch where nothing surely moved: an uncertain move is still logged for Undo
 
     plan = null;
     let text;
@@ -853,16 +854,21 @@ async function undoLast() {
     }
     const when = new Date(b.time).toLocaleString();
     const who = b.user ? ` by ${b.user}` : '';
-    if (!window.confirm(`Put ${b.moves.length} photos back where they were and restore their old names? (Batch from ${when}${who}.)`)) return;
+    const maybes = b.moves.filter((m) => m.maybe).length;
+    const upTo = maybes ? 'up to ' : '';
+    if (!window.confirm(`Put ${upTo}${b.moves.length} photos back where they were and restore their old names? (Batch from ${when}${who}.)`)) return;
     const failed = [];
+    let back = 0;
+    let notMoved = 0;
     for (const m of b.moves) {
       try {
         if (m.maybe) {
           // Logged when Drive's answer was lost: only move it back if it really is where the move would have put it.
           const now = await state.be.folderInfo(m.id);
-          if (now.parent !== m.to || now.name !== m.newName) continue;
+          if (now.parent !== m.to || now.name !== m.newName) { notMoved += 1; continue; }
         }
         await state.be.moveFile(m.id, m.to, m.from, m.oldName);
+        back += 1;
       } catch (e) {
         failed.push({ move: m, error: e.message });
       }
@@ -887,7 +893,8 @@ async function undoLast() {
       const more = failed.length > 10 ? ` and ${failed.length - 10} more` : '';
       text = `Undo finished. ${failed.length} photo${failed.length === 1 ? '' : 's'} could not be moved back: ${shown}${more}. First error: ${failed[0].error}. Press Undo to try those again.`;
     } else {
-      text = `Undo finished. ${b.moves.length} photos are back.`;
+      text = `Undo finished. ${back} photo${back === 1 ? ' is' : 's are'} back.`;
+      if (notMoved) text += ` ${notMoved} had never moved (the connection dropped before Drive made the move), so ${notMoved === 1 ? 'it was' : 'they were'} left where ${notMoved === 1 ? 'it is' : 'they are'}.`;
     }
     if (refreshError) text += ` The list could not refresh: ${refreshError}. Reload the page to see the current folders.`;
     say(text);
