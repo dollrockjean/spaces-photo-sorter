@@ -369,6 +369,7 @@ test('small phone width (320x568): no sideways scroll, no cut-off text, mode tab
     }
     const m = await p.evaluate(() => ({ sw: document.documentElement.scrollWidth, iw: window.innerWidth }));
     assert.ok(m.sw <= m.iw, `sideways scroll at 320px: ${m.sw} > ${m.iw}`);
+    assert.equal(await p.locator('#signoutBtn').isVisible(), true, 'Sign out button is visible at 320px');
     // The three mode tabs sit in a box that clips, so check each label fits inside its own tab.
     const tabs = await p.evaluate(() => [...document.querySelectorAll('.seg button')].map((b) => ({ text: b.textContent.trim(), fits: b.scrollWidth <= b.clientWidth + 1, h: b.getBoundingClientRect().height })));
     assert.equal(tabs.length, 3);
@@ -378,6 +379,297 @@ test('small phone width (320x568): no sideways scroll, no cut-off text, mode tab
     }
   } finally {
     await ctx.close();
+  }
+});
+
+/* ---------- tests with their own browser context (the shared page stays untouched) ---------- */
+const reportIf = (errs) => assert.deepEqual(errs, [], 'console / page errors on this page');
+
+// A fresh context + page with the same setup as the shared page, plus small helpers bound to that page.
+async function fresh({ viewport = { width: 1280, height: 800 }, extra = {}, setup } = {}) {
+  const ctx = await browser.newContext({ viewport, reducedMotion: 'reduce', ...extra });
+  const p = await ctx.newPage();
+  const errs = [];
+  p.on('console', (m) => { if (m.type() === 'error') errs.push(`console: ${m.text()}`); });
+  p.on('pageerror', (e) => errs.push(`pageerror: ${e.message}`));
+  p.on('dialog', (d) => d.accept());
+  await p.route(/^https?:\/\/(?!127\.0\.0\.1)/, (r) => r.fulfill({ status: 200, contentType: 'text/css', body: '' }));
+  if (setup) await setup(p);
+  const h = {
+    ctx, p, errs,
+    tile: (name) => p.locator('#grid .photo').filter({ has: p.locator('.fname', { hasText: new RegExp(`^${reEsc(name)}$`) }) }),
+    idOf: (name) => p.evaluate((nm) => {
+      for (const n of window.__sorter.state.be.nodes.values()) if (!n.folder && n.name === nm) return n.id;
+      return null;
+    }, name),
+    folderId: (name) => p.evaluate((nm) => {
+      for (const n of window.__sorter.state.be.nodes.values()) if (n.folder && n.name === nm) return n.id;
+      return null;
+    }, name),
+    kitchenId: () => p.evaluate((jach) => {
+      const nodes = window.__sorter.state.be.nodes;
+      for (const n of nodes.values()) {
+        if (!n.folder || n.name !== 'Kitchen') continue;
+        const chain = [];
+        let c = nodes.get(n.parent);
+        while (c) { chain.push(c.name); c = nodes.get(c.parent); }
+        if (chain[0] === 'Interior' && chain[1] === 'Main House' && chain[2] === jach) return n.id;
+      }
+      return null;
+    }, JACH),
+    where: (id) => p.evaluate((nid) => {
+      const nodes = window.__sorter.state.be.nodes;
+      const n = nodes.get(nid);
+      if (!n) return null;
+      const dir = [];
+      let c = nodes.get(n.parent);
+      while (c) { dir.unshift(c.name); c = nodes.get(c.parent); }
+      return { name: n.name, dir: dir.join(' > ') };
+    }, id),
+    open: async (url = `${origin}/index.html?demo=1`) => {
+      await p.goto(url);
+      await p.locator('#grid .pickgrid').waitFor();
+    },
+    patrick: async () => {
+      await p.locator('#grid .pickgrid button', { hasText: 'Patrick (Photos to Sort)' }).click();
+      await p.locator('#grid .photo').first().waitFor();
+    },
+    label: async (names) => {
+      for (const n of names) await h.tile(n).click();
+      await p.waitForFunction((k) => document.querySelector('#count').textContent.startsWith(`${k} photo`), names.length);
+      await p.click('[data-mode="finished"]');
+      await p.selectOption('#clientSel', { label: JACH });
+      await p.click('[data-type="Main House"]');
+      await p.click('[data-folder="Kitchen"]');
+      await p.locator('#stagedBar').waitFor({ state: 'visible' });
+    },
+    review: async () => {
+      await p.click('#reviewBtn');
+      await p.locator('#rvApply').waitFor({ state: 'visible' });
+    },
+    apply: async () => {
+      await p.click('#rvApply');
+      await p.waitForFunction(() => /^Done\./.test(document.querySelector('#rvProgress').textContent));
+    },
+    labelKeys: () => p.evaluate(() => Object.keys(sessionStorage).filter((k) => k.startsWith('sdh-sorter-labels') && sessionStorage.getItem(k))),
+  };
+  return h;
+}
+const KITCHEN = `${SORTED} > ${JACH} > Main House > Interior > Kitchen`;
+
+test('Back/Forward and the address follow the folder, reload stays in the folder, unknown id opens the start', { timeout: 60000 }, async () => {
+  const h = await fresh();
+  const p = h.p;
+  try {
+    await h.open();
+    await h.patrick();
+    const patrickId = await h.folderId('Patrick (Photos to Sort)');
+    assert.ok(patrickId);
+    assert.equal(new URL(p.url()).hash, `#f=${patrickId}`);
+    await p.goBack();
+    await p.locator('#grid .pickgrid').waitFor();
+    assert.equal((await p.locator('#crumbs button[aria-current="page"]').innerText()).trim(), 'Pictures To Sort');
+    await p.goForward();
+    await p.locator('#grid .photo').first().waitFor();
+    assert.equal(await p.locator('#grid .photo').count(), 19);
+    await p.reload();
+    await p.locator('#grid .photo').first().waitFor();
+    assert.equal(await p.locator('#grid .photo').count(), 19);
+    assert.equal((await p.locator('#crumbs button[aria-current="page"]').innerText()).trim(), 'Patrick (Photos to Sort)');
+    await p.goto(`${origin}/index.html?demo=1#f=nope`);
+    await p.locator('#grid .pickgrid').waitFor();
+    assert.equal((await p.locator('#crumbs button[aria-current="page"]').innerText()).trim(), 'Pictures To Sort');
+    assert.equal(await p.locator('#signinError').isHidden(), true);
+    reportIf(h.errs);
+  } finally {
+    await h.ctx.close();
+  }
+});
+
+test('labels survive a reload, then Move names the photos and clears the saved labels', { timeout: 60000 }, async () => {
+  const h = await fresh();
+  const p = h.p;
+  try {
+    await h.open();
+    await h.patrick();
+    const ids = await Promise.all(['IMG_4001.jpg', 'IMG_4002.jpg'].map(h.idOf));
+    await h.label(['IMG_4001.jpg', 'IMG_4002.jpg']);
+    assert.match(await p.locator('#stagedText').innerText(), /^2 photos labeled but NOT moved yet/);
+    await p.reload();
+    await p.locator('#grid .pickgrid, #grid .photo').first().waitFor();
+    if (await p.locator('#grid .pickgrid').count()) await h.patrick();
+    await p.locator('#stagedBar').waitFor({ state: 'visible' });
+    assert.match(await p.locator('#stagedText').innerText(), /^2 photos labeled/);
+    for (const n of ['IMG_4001.jpg', 'IMG_4002.jpg']) {
+      const tag = h.tile(n).locator('.tag');
+      assert.equal(await tag.isVisible(), true);
+      assert.equal((await tag.innerText()).trim(), 'Kitchen');
+    }
+    assert.match(await p.locator('#status').textContent(), /still labeled from before/);
+    const ids2 = await Promise.all(['IMG_4001.jpg', 'IMG_4002.jpg'].map(h.idOf));
+    await h.review();
+    await h.apply();
+    assert.deepEqual(await h.where(ids2[0]), { name: 'Jachowicz_MainHouse_Kitchen_03.jpg', dir: KITCHEN });
+    assert.deepEqual(await h.where(ids2[1]), { name: 'Jachowicz_MainHouse_Kitchen_04.jpg', dir: KITCHEN });
+    assert.deepEqual(await h.labelKeys(), [], 'no saved labels remain after the move');
+    assert.ok(ids.every(Boolean));
+    reportIf(h.errs);
+  } finally {
+    await h.ctx.close();
+  }
+});
+
+test('numbers are rechecked at move time when a coworker adds a file meanwhile', { timeout: 60000 }, async () => {
+  const h = await fresh();
+  const p = h.p;
+  try {
+    await h.open();
+    await h.patrick();
+    const ids = await Promise.all(['IMG_4003.jpg', 'IMG_4004.jpg'].map(h.idOf));
+    await h.label(['IMG_4003.jpg', 'IMG_4004.jpg']);
+    await h.review();
+    const list = await p.locator('#rvList').innerText();
+    assert.match(list, /Jachowicz_MainHouse_Kitchen_03\.jpg/);
+    assert.match(list, /Jachowicz_MainHouse_Kitchen_04\.jpg/);
+    const kitchenId = await h.kitchenId();
+    assert.ok(kitchenId, 'found the Kitchen folder');
+    await p.evaluate((kid) => {
+      window.__sorter.state.be.nodes.set('coworker1', { id: 'coworker1', name: 'Jachowicz_MainHouse_Kitchen_03.jpg', parent: kid, mimeType: 'image/jpeg' });
+    }, kitchenId);
+    await h.apply();
+    assert.deepEqual(await h.where(ids[0]), { name: 'Jachowicz_MainHouse_Kitchen_04.jpg', dir: KITCHEN });
+    assert.deepEqual(await h.where(ids[1]), { name: 'Jachowicz_MainHouse_Kitchen_05.jpg', dir: KITCHEN });
+    assert.deepEqual(await h.where('coworker1'), { name: 'Jachowicz_MainHouse_Kitchen_03.jpg', dir: KITCHEN });
+    assert.match(await p.locator('#rvProgress').innerText(), /got the next free number/);
+    reportIf(h.errs);
+  } finally {
+    await h.ctx.close();
+  }
+});
+
+test('a photo someone else already moved is skipped', { timeout: 60000 }, async () => {
+  const h = await fresh();
+  const p = h.p;
+  try {
+    await h.open();
+    await h.patrick();
+    const [id5, id6] = await Promise.all(['IMG_4005.jpg', 'IMG_4006.jpg'].map(h.idOf));
+    await h.label(['IMG_4005.jpg', 'IMG_4006.jpg']);
+    const unfinishedId = await h.folderId('Unfinished Projects');
+    assert.ok(unfinishedId);
+    await p.evaluate(([id, to]) => { window.__sorter.state.be.nodes.get(id).parent = to; }, [id5, unfinishedId]);
+    await p.click('#reviewBtn');
+    await p.waitForFunction(() => {
+      const a = document.querySelector('#rvApply');
+      return (a && !a.hidden && a.offsetParent !== null) || document.querySelector('#rvSummary')?.textContent.trim();
+    });
+    const prog = await p.locator('#rvProgress').innerText();
+    assert.match(prog, /no longer in/);
+    assert.match(prog, /IMG_4005\.jpg/);
+    const list = await p.locator('#rvList').innerText();
+    assert.match(list, /IMG_4006\.jpg|Jachowicz_MainHouse_Kitchen_03\.jpg/);
+    assert.doesNotMatch(list, /IMG_4005\.jpg/);
+    assert.match(await p.locator('#rvApply').innerText(), /Move 1 photo\b(?!s)/);
+    await h.apply();
+    assert.deepEqual(await h.where(id6), { name: 'Jachowicz_MainHouse_Kitchen_03.jpg', dir: KITCHEN });
+    assert.deepEqual(await h.where(id5), { name: 'IMG_4005.jpg', dir: `${BASE} > Unfinished Projects` });
+    await p.click('#rvCancel');
+    await p.locator('#stagedBar').waitFor({ state: 'hidden' });
+    reportIf(h.errs);
+  } finally {
+    await h.ctx.close();
+  }
+});
+
+test('a broken thumbnail falls back to a file-type tile', { timeout: 60000 }, async () => {
+  const h = await fresh();
+  const p = h.p;
+  try {
+    await h.open();
+    // A reload builds a fresh fake Drive, so set the bad thumbnail, then open Patrick without reloading.
+    const id = await h.idOf('IMG_4010.jpg');
+    await p.evaluate((i) => { window.__sorter.state.be.nodes.get(i).thumb = '/no-such-thumb.png'; }, id);
+    await h.patrick();
+    await p.waitForFunction(() => {
+      const t = [...document.querySelectorAll('#grid .photo')].find((el) => el.querySelector('.fname')?.textContent === 'IMG_4010.jpg');
+      return t && !t.querySelector('img') && t.querySelector('.nothumb')?.textContent.trim() === 'JPG';
+    });
+    assert.equal(await h.tile('IMG_4010.jpg').locator('img').count(), 0);
+    assert.equal((await h.tile('IMG_4010.jpg').locator('.nothumb').innerText()).trim(), 'JPG');
+    assert.equal(await h.tile('IMG_4001.jpg').locator('img').count(), 1, 'other tiles keep their picture');
+  } finally {
+    await h.ctx.close();
+  }
+});
+
+test('sign out drops the labels and a new sign-in starts clean', { timeout: 60000 }, async () => {
+  const h = await fresh();
+  const p = h.p;
+  try {
+    await h.open();
+    await h.patrick();
+    await h.label(['IMG_4001.jpg']);
+    assert.equal((await h.labelKeys()).length, 1);
+    await p.click('#signoutBtn');
+    await p.locator('#signin').waitFor({ state: 'visible' });
+    assert.equal(await p.locator('#app').isHidden(), true);
+    assert.deepEqual(await h.labelKeys(), []);
+    await p.click('#signinBtn');
+    await p.locator('#app').waitFor({ state: 'visible' });
+    await p.locator('#grid .pickgrid, #grid .photo').first().waitFor();
+    assert.equal(await p.locator('#stagedBar').isHidden(), true);
+    const visibleTags = await p.evaluate(() => [...document.querySelectorAll('#grid .tag')].filter((t) => t.getBoundingClientRect().width > 0).length);
+    assert.equal(visibleTags, 0);
+    reportIf(h.errs);
+  } finally {
+    await h.ctx.close();
+  }
+});
+
+test('sign-in error says in plain words that the account cannot open the folders', { timeout: 60000 }, async () => {
+  const mockSrc = fs.readFileSync(path.join(ROOT, 'mock.js'), 'utf8');
+  const needle = 'async listFolder(id) {';
+  assert.ok(mockSrc.includes(needle));
+  const patched = mockSrc.replace(needle, "async listFolder(id) { if (id === config.SORTED_FOLDER_ID) { const e = new Error('Google Drive said: File not found: x.'); e.status = 404; throw e; }");
+  const h = await fresh({
+    setup: (p) => p.route(/\/mock\.js$/, (r) => r.fulfill({ status: 200, contentType: 'text/javascript; charset=utf-8', body: patched })),
+  });
+  const p = h.p;
+  try {
+    await p.goto(`${origin}/index.html?demo=1`);
+    await p.locator('#signinError').waitFor({ state: 'visible' });
+    const text = await p.locator('#signinError').innerText();
+    assert.match(text, /cannot open the SDH Project Photos folders/);
+    assert.match(text, /demo@spacesdh\.example/);
+    assert.equal(await p.locator('#app').isHidden(), true);
+  } finally {
+    await h.ctx.close();
+  }
+});
+
+test('Open in Drive link is big enough to tap (24px on desktop, 44px on a phone)', { timeout: 60000 }, async () => {
+  const heightOf = (p) => p.evaluate(() => document.querySelector('#grid a.open').getBoundingClientRect().height);
+  const d = await fresh();
+  try {
+    await d.open();
+    await d.patrick();
+    await d.p.locator('#grid a.open').first().waitFor();
+    const hd = await heightOf(d.p);
+    assert.ok(hd >= 24, `desktop link is ${hd}px tall`);
+    reportIf(d.errs);
+  } finally {
+    await d.ctx.close();
+  }
+  const m = await fresh({ viewport: { width: 375, height: 812 }, extra: { hasTouch: true, isMobile: true } });
+  try {
+    await m.open();
+    await m.patrick();
+    await m.p.locator('#grid a.open').first().waitFor();
+    const hm = await heightOf(m.p);
+    assert.ok(hm >= 44, `phone link is ${hm}px tall`);
+    reportIf(m.errs);
+  } finally {
+    await m.ctx.close();
   }
 });
 
