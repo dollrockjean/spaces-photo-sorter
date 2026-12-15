@@ -108,6 +108,12 @@ dialog.preview { width: min(1100px, calc(100vw - 32px)); }
 .pv-tag { padding: 2px 8px; border-radius: 10px; background: var(--pine-tint); color: var(--pine-dark); font-size: 0.8rem; font-weight: 700; }
 .pv-frame { display: grid; place-items: center; min-height: 200px; background: #cdd3cf; border-radius: var(--radius); }
 .pv-frame img { display: block; max-width: 100%; max-height: calc(100vh - 220px); object-fit: contain; }
+.pv-frame img.loading { visibility: hidden; }
+/* Select keeps its label; the pressed state shows as a filled button with a drawn tick (not text, so it is not read twice) */
+#pvSelect { position: relative; }
+#pvSelect[aria-pressed='false'] { background: transparent; color: var(--pine-dark); border-color: var(--pine); }
+#pvSelect[aria-pressed='true'] { padding-left: 34px; }
+#pvSelect[aria-pressed='true']::before { content: ''; position: absolute; left: 14px; top: 50%; width: 6px; height: 12px; margin-top: -8px; border: solid currentColor; border-width: 0 2px 2px 0; transform: rotate(45deg); }
 .pv-frame p { padding: 40px 12px; text-align: center; }
 .pv-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; }
 .pv-actions .spacer { flex: 1; }

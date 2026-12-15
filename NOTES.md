@@ -37,6 +37,8 @@
 - Plain messages for two first-run traps: signing in with a Google account the folders are not shared with, and unticking the Drive box on Google's consent screen. Quota and rate limits keep Drive's own words.
 - A thumbnail that will not load is tried once more, then becomes a plain file-type tile, and the folder line counts it.
 - Open in Drive link: 28px tall with a mouse, 44px on touch screens and phone widths.
+- Preview (round 2): a magnifier on each tile opens the photo bigger (Drive's 1600 px preview), with Previous/Next (also the arrow keys), Select, its label, and Open in Drive for any file. Escape closes it and keeps the selection. Videos say to open them in Drive to play.
+- Construction photos keep their names (rule above), but the review now says when one has the same name as a file already in its project folder, or twice in the batch. Drive keeps both; nothing is overwritten.
 - Test with: `python3 -m http.server 8765` then `http://127.0.0.1:8765/index.html?demo=1`
 
 ## Live site

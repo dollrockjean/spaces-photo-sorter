@@ -211,3 +211,21 @@ test('ids from the address are encoded, so they cannot change the request', asyn
   await be.folderInfo('a/../about?x=1#y');
   assert.match(calls[0].url, /\/files\/a%2F\.\.%2Fabout%3Fx%3D1%23y\?fields=/);
 });
+
+test('a move Drive refused (404) is a sure failure even when the follow-up check fails too', async () => {
+  const down = () => Object.assign(new Error('fetch failed'), { name: 'TypeError' });
+  const { be } = fakeDrive([reply(404, { error: { message: 'File not found: P1.', errors: [{ reason: 'notFound' }] } }), down(), down(), down(), down()]);
+  const err = await be.moveFile('P1', 'FROM', 'TO', 'New_01.jpg').catch((e) => e);
+  assert.match(err.message, /File not found/);
+  assert.equal(err.status, 404);
+  assert.equal(err.uncertain, undefined);
+});
+
+test('a move that ended in a Drive server error, with the check also failing, stays in doubt', async () => {
+  const s500 = () => reply(500, { error: { message: 'Backend Error', errors: [{ reason: 'backendError' }] } });
+  const down = () => Object.assign(new Error('fetch failed'), { name: 'TypeError' });
+  const { be } = fakeDrive([s500(), s500(), s500(), s500(), down(), down(), down(), down()]);
+  const err = await be.moveFile('P1', 'FROM', 'TO', 'New_01.jpg').catch((e) => e);
+  assert.equal(err.status, 500);
+  assert.equal(err.uncertain, true);
+});

@@ -177,8 +177,11 @@ function onSignOut() {
   state.others = [];
   state.selected.clear();
   state.anchor = null;
+  // The next person starts with a clean panel: the last client, type and project may not even exist for them.
+  Object.assign(state, { mode: 'finished', clientId: '', newName: '', newAddr: '', type: PROJECT_TYPES[0], otherType: '', conId: '', conNew: '', hoverCat: null });
   cards = new Map();
   if ($('#review').open) $('#review').close();
+  if ($('#preview').open) $('#preview').close();
   notice('');
   $('#grid').innerHTML = '';
   $('#who').textContent = '';
@@ -688,7 +691,7 @@ async function openReview() {
     syncAll();
     const g = plan.gone.length;
     const shown = plan.gone.slice(0, 5).map((f) => f.name).join(', ');
-    goneNote = `${g} labeled photo${g === 1 ? ' is' : 's are'} no longer in ${g === 1 ? 'its' : 'their'} folder (already moved, maybe by someone else, or deleted), so ${g === 1 ? 'it was' : 'they were'} skipped and the label removed: ${shown}${g > 5 ? ` and ${g - 5} more` : ''}.`;
+    goneNote = `${g} labeled photo${g === 1 ? ' is' : 's are'} no longer in ${g === 1 ? 'its' : 'their'} folder (already moved, maybe by someone else, or deleted, or the folder can no longer be opened), so ${g === 1 ? 'it was' : 'they were'} skipped and the label removed: ${shown}${g > 5 ? ` and ${g - 5} more` : ''}.`;
   }
   const groups = new Map();
   plan.items.forEach((it) => {
@@ -838,6 +841,7 @@ async function applyPlan() {
       text += ` Other photos were added to the same folder after you checked, so ${renumbered} name${renumbered === 1 ? '' : 's'} got the next free number instead of the one shown.`;
     }
     if (refreshError) text += ` The photos moved, but the list could not refresh: ${refreshError}. Reload the page to see the current folders.`;
+    if (storageBad && entry) text += ' This browser would not save the Undo record, so Undo only works until this page is closed or reloaded.';
     prog.textContent = text;
     say(text);
   } finally {
@@ -876,6 +880,7 @@ async function undoLast() {
     const upTo = maybes ? 'up to ' : '';
     if (!window.confirm(`Put ${upTo}${b.moves.length} photos back where they were and restore their old names? (Batch from ${when}${who}.)`)) return;
     const failed = [];
+    const lost = []; // deleted since, or this account cannot open them any more: retrying would never work
     let back = 0;
     let notMoved = 0;
     for (const m of b.moves) {
@@ -888,14 +893,16 @@ async function undoLast() {
         await state.be.moveFile(m.id, m.to, m.from, m.oldName);
         back += 1;
       } catch (e) {
-        failed.push({ move: m, error: e.message });
+        if (isNoAccess(e)) lost.push(m); else failed.push({ move: m, error: e.message });
       }
     }
-    if (failed.length) {
-      b.moves = failed.map((f) => f.move);
-      setLog(log);
-    } else {
-      setLog(log.slice(1));
+    // Save against a fresh read of the log, so a batch another tab saved meanwhile is kept.
+    const fresh = getLog();
+    const at = fresh.findIndex((x) => x.time === b.time && x.user === b.user);
+    if (at >= 0) {
+      if (failed.length) fresh[at] = { ...fresh[at], moves: failed.map((f) => f.move) };
+      else fresh.splice(at, 1);
+      setLog(fresh);
     }
     let refreshError = null;
     try {
@@ -914,9 +921,13 @@ async function undoLast() {
       text = `Undo finished. ${back} photo${back === 1 ? ' is' : 's are'} back.`;
       if (notMoved) text += ` ${notMoved} had never moved (the connection dropped before Drive made the move), so ${notMoved === 1 ? 'it was' : 'they were'} left where ${notMoved === 1 ? 'it is' : 'they are'}.`;
     }
+    if (lost.length) {
+      const names = lost.slice(0, 10).map((m) => m.newName).join(', ');
+      text += ` ${lost.length} photo${lost.length === 1 ? ' was' : 's were'} deleted since, or this Google account cannot open ${lost.length === 1 ? 'it' : 'them'} any more, so ${lost.length === 1 ? 'it was' : 'they were'} left out of Undo: ${names}${lost.length > 10 ? ` and ${lost.length - 10} more` : ''}.`;
+    }
     if (refreshError) text += ` The list could not refresh: ${refreshError}. Reload the page to see the current folders.`;
     say(text);
-    if (failed.length || refreshError) window.alert(text);
+    if (failed.length || lost.length || refreshError) window.alert(text);
   } finally {
     setBusy(false);
     refreshUndo();
@@ -941,7 +952,10 @@ function showPreview() {
   $('#pvNone').hidden = !!src;
   img.hidden = !src;
   img.alt = f.name;
-  if (src) img.src = src; else img.removeAttribute('src');
+  if (src && img.getAttribute('src') !== src) {
+    img.classList.add('loading'); // never show the previous photo under this one's name
+    img.src = src;
+  } else if (!src) img.removeAttribute('src');
   $('#pvName').textContent = f.name;
   $('#pvNote').hidden = !f.mimeType?.startsWith('video/');
   const open = $('#pvOpen');
@@ -950,9 +964,7 @@ function showPreview() {
   const s = state.staged.get(f.id);
   $('#pvTag').hidden = !s;
   $('#pvTag').textContent = s ? labelOf(s.a) : '';
-  const sel = state.selected.has(f.id);
-  $('#pvSelect').textContent = sel ? 'Selected' : 'Select';
-  $('#pvSelect').setAttribute('aria-pressed', String(sel));
+  $('#pvSelect').setAttribute('aria-pressed', String(state.selected.has(f.id)));
   $('#pvPos').textContent = `${pvIndex + 1} of ${state.files.length}`;
   $('#pvPrev').disabled = pvIndex <= 0;
   $('#pvNext').disabled = pvIndex >= state.files.length - 1;
@@ -963,6 +975,12 @@ function stepPreview(d) {
   if (next < 0 || next >= state.files.length) return;
   pvIndex = next;
   showPreview();
+  // At the first or last photo the button just used turns off; keep focus inside the preview so the arrows still work.
+  const a = document.activeElement;
+  if (!a || a === document.body || a.disabled) {
+    const other = [$('#pvPrev'), $('#pvNext')].find((b) => !b.disabled);
+    (other || $('#pvClose')).focus();
+  }
 }
 
 /* ---------- events ---------- */
@@ -1105,16 +1123,18 @@ function wire() {
     if (e.key === 'ArrowRight') { e.preventDefault(); stepPreview(1); }
     if (e.key === 'ArrowLeft') { e.preventDefault(); stepPreview(-1); }
   });
+  $('#pvImg').addEventListener('load', () => $('#pvImg').classList.remove('loading'));
   // A big preview Drive will not serve: say so instead of a broken image.
   $('#pvImg').addEventListener('error', () => {
     if (!$('#pvImg').getAttribute('src')) return;
+    $('#pvImg').classList.remove('loading');
     $('#pvImg').hidden = true;
     $('#pvNone').hidden = false;
   });
 
   window.addEventListener('beforeunload', (e) => {
     // Warn before leaving with labels not yet moved, or while photos are moving.
-    if (state.staged.size || state.busy) { e.preventDefault(); e.returnValue = ''; }
+    if (state.staged.size || state.busy || (storageBad && memoryLog?.length)) { e.preventDefault(); e.returnValue = ''; }
   });
 }
 

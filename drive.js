@@ -281,9 +281,10 @@ export function createDriveBackend({ fetchFn = (...a) => fetch(...a), sleep = (m
         try {
           now = await api(`/files/${encodeURIComponent(id)}?fields=parents,name&supportsAllDrives=true`);
         } catch {
-          // Could not check either: the move may or may not have happened. Say so, so the page can log it for
-          // Undo (Undo checks where the file really is) and not claim it surely failed.
-          e.uncertain = true;
+          // Could not check either. A lost answer (no status: dropped connection, timeout, cut-off reply) or a Drive
+          // server error leaves the move in doubt; a refusal Drive actually sent (404, 403...) means it did not happen. In doubt, say so,
+          // so the page logs it for Undo (Undo checks where the file really is) and does not claim it surely failed.
+          if (e.status === undefined || e.status >= 500) e.uncertain = true; // a server error can land after the move
           throw e;
         }
         if (now?.parents?.includes(toParent) && now.name === newName) return;

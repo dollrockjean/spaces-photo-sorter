@@ -888,6 +888,316 @@ test('H) Sign out is off while a move runs', { timeout: 60000 }, async () => {
   }
 });
 
+/* ---------- round 3: preview, construction name clash, labels per account, sign out while loading ---------- */
+const zoomOf = (h, name) => h.tile(name).locator('xpath=..').locator('.zoom');
+const countText = (p) => p.locator('#count').innerText();
+
+test('P-a) the magnifier opens the preview without selecting the tile', { timeout: 60000 }, async () => {
+  const h = await fresh();
+  const p = h.p;
+  try {
+    await h.open();
+    await h.patrick();
+    await zoomOf(h, 'IMG_4001.jpg').click();
+    await p.locator('#preview').waitFor({ state: 'visible' });
+    assert.equal(await p.locator('#preview').evaluate((d) => d.open), true);
+    assert.equal(await p.locator('#pvName').innerText(), 'IMG_4001.jpg');
+    assert.equal(await p.locator('#pvPos').innerText(), '1 of 19');
+    assert.equal(await p.locator('#pvPrev').isDisabled(), true);
+    assert.equal(await p.locator('#pvNext').isDisabled(), false);
+    assert.ok(await p.locator('#pvImg').getAttribute('src'), 'preview image has a src');
+    await p.waitForFunction(() => { const i = document.querySelector('#pvImg'); return i.complete && i.naturalWidth > 0; });
+    assert.equal(await countText(p), 'Select photos to label them');
+    assert.equal(await h.tile('IMG_4001.jpg').evaluate((el) => el.classList.contains('sel')), false);
+    reportIf(h.errs);
+  } finally {
+    await h.ctx.close();
+  }
+});
+
+test('P-b) arrows step, Select works, Escape closes but keeps the selection', { timeout: 60000 }, async () => {
+  const h = await fresh();
+  const p = h.p;
+  try {
+    await h.open();
+    await h.patrick();
+    await zoomOf(h, 'IMG_4001.jpg').click();
+    await p.locator('#preview').waitFor({ state: 'visible' });
+    await p.keyboard.press('ArrowRight');
+    await p.waitForFunction(() => document.querySelector('#pvName').textContent === 'IMG_4002.jpg');
+    assert.equal(await p.locator('#pvPos').innerText(), '2 of 19');
+    await p.click('#pvSelect');
+    assert.equal((await p.locator('#pvSelect').innerText()).trim(), 'Select', 'the label stays put; aria-pressed carries the state');
+    assert.equal(await p.locator('#pvSelect').getAttribute('aria-pressed'), 'true');
+    assert.equal(await countText(p), '1 photo selected');
+    assert.equal(await h.tile('IMG_4002.jpg').evaluate((el) => el.classList.contains('sel')), true);
+    await p.keyboard.press('ArrowRight');
+    await p.waitForFunction(() => document.querySelector('#pvName').textContent === 'IMG_4003.jpg');
+    await p.click('#pvSelect');
+    assert.equal(await countText(p), '2 photos selected');
+    await p.keyboard.press('ArrowLeft');
+    await p.waitForFunction(() => document.querySelector('#pvName').textContent === 'IMG_4002.jpg');
+    await p.keyboard.press('Escape');
+    await p.locator('#preview').waitFor({ state: 'hidden' });
+    assert.equal(await countText(p), '2 photos selected', 'Escape in the preview keeps the selection');
+    reportIf(h.errs);
+  } finally {
+    await h.ctx.close();
+  }
+});
+
+test('P-c) a labeled photo shows its label in the preview', { timeout: 60000 }, async () => {
+  const h = await fresh();
+  const p = h.p;
+  try {
+    await h.open();
+    await h.patrick();
+    await h.label(['IMG_4001.jpg']);
+    await zoomOf(h, 'IMG_4001.jpg').click();
+    await p.locator('#preview').waitFor({ state: 'visible' });
+    await p.locator('#pvTag').waitFor({ state: 'visible' });
+    assert.equal((await p.locator('#pvTag').innerText()).trim(), 'Kitchen');
+    reportIf(h.errs);
+  } finally {
+    await h.ctx.close();
+  }
+});
+
+test('P-d) the video preview shows the video note, no Next, and an Open in Drive link', { timeout: 60000 }, async () => {
+  const h = await fresh();
+  const p = h.p;
+  try {
+    await h.open();
+    await h.patrick();
+    await zoomOf(h, 'DJI_0231.MP4').click();
+    await p.locator('#preview').waitFor({ state: 'visible' });
+    await p.locator('#pvNote').waitFor({ state: 'visible' });
+    assert.match(await p.locator('#pvNote').innerText(), /video/i);
+    assert.equal(await p.locator('#pvNext').isDisabled(), true);
+    assert.equal(await p.locator('#pvOpen').isVisible(), true);
+    assert.ok(await p.locator('#pvOpen').getAttribute('href'), 'Open in Drive has an href');
+    reportIf(h.errs);
+  } finally {
+    await h.ctx.close();
+  }
+});
+
+test('P-e) a big preview that will not load says so instead of a broken image', { timeout: 60000 }, async () => {
+  const h = await fresh();
+  const p = h.p;
+  try {
+    await h.open();
+    const id = await h.idOf('IMG_4005.jpg');
+    await p.evaluate((i) => { window.__sorter.state.be.nodes.get(i).thumb = '/no-such-big.png'; }, id);
+    await h.patrick();
+    await zoomOf(h, 'IMG_4005.jpg').click();
+    await p.locator('#preview').waitFor({ state: 'visible' });
+    await p.locator('#pvNone').waitFor({ state: 'visible' });
+    assert.equal(await p.locator('#pvImg').isHidden(), true);
+    // (no console-error check here: a 404 image logs one)
+  } finally {
+    await h.ctx.close();
+  }
+});
+
+test('P-f) the Back button closes the preview and shows the folder picker', { timeout: 60000 }, async () => {
+  const h = await fresh();
+  const p = h.p;
+  try {
+    await h.open();
+    await h.patrick();
+    await zoomOf(h, 'IMG_4001.jpg').click();
+    await p.locator('#preview').waitFor({ state: 'visible' });
+    await p.goBack();
+    await p.locator('#preview').waitFor({ state: 'hidden' });
+    await p.locator('#grid .pickgrid').waitFor();
+    assert.equal(await p.locator('#preview').evaluate((d) => d.open), false);
+    reportIf(h.errs);
+  } finally {
+    await h.ctx.close();
+  }
+});
+
+test('P-g) the magnifier is big enough, clear of the video link, and fits at 320px', { timeout: 90000 }, async () => {
+  const d = await fresh();
+  try {
+    await d.open();
+    await d.patrick();
+    await d.p.locator('#grid a.open').first().waitFor();
+    const r = await d.p.evaluate(() => {
+      const a = document.querySelector('#grid a.open');
+      const z = a.closest('.tile').querySelector('.zoom');
+      const za = z.getBoundingClientRect();
+      const aa = a.getBoundingClientRect();
+      const overlap = za.left < aa.right && aa.left < za.right && za.top < aa.bottom && aa.top < za.bottom;
+      return { w: za.width, h: za.height, overlap };
+    });
+    assert.ok(r.w >= 28 && r.h >= 28, `desktop magnifier is ${r.w}x${r.h}`);
+    assert.equal(r.overlap, false, 'magnifier overlaps the Open in Drive link');
+    reportIf(d.errs);
+  } finally {
+    await d.ctx.close();
+  }
+  const m = await fresh({ viewport: { width: 375, height: 812 }, extra: { hasTouch: true, isMobile: true } });
+  try {
+    await m.open();
+    await m.patrick();
+    await m.p.locator('#grid .zoom').first().waitFor();
+    const s = await m.p.evaluate(() => { const r = document.querySelector('#grid .zoom').getBoundingClientRect(); return { w: r.width, h: r.height }; });
+    assert.ok(s.w >= 44 && s.h >= 44, `phone magnifier is ${s.w}x${s.h}`);
+    reportIf(m.errs);
+  } finally {
+    await m.ctx.close();
+  }
+  const t = await fresh({ viewport: { width: 320, height: 568 } });
+  try {
+    await t.open();
+    await t.patrick();
+    await t.p.locator('#grid .zoom').first().waitFor();
+    const fit = () => t.p.evaluate(() => ({ sw: document.documentElement.scrollWidth, iw: window.innerWidth }));
+    let f = await fit();
+    assert.ok(f.sw <= f.iw, `sideways scroll at 320px: ${f.sw} > ${f.iw}`);
+    await t.p.locator('#grid .zoom').first().click();
+    await t.p.locator('#preview').waitFor({ state: 'visible' });
+    const dlg = await t.p.evaluate(() => ({ right: document.querySelector('#preview').getBoundingClientRect().right, iw: window.innerWidth }));
+    assert.ok(dlg.right <= dlg.iw, `preview dialog overflows at 320px: right ${dlg.right} > ${dlg.iw}`);
+    assert.equal(await t.p.locator('#pvSelect').isVisible(), true);
+    f = await fit();
+    assert.ok(f.sw <= f.iw, `sideways scroll with the preview open: ${f.sw} > ${f.iw}`);
+    reportIf(t.errs);
+  } finally {
+    await t.ctx.close();
+  }
+});
+
+test('N) construction photo with a name already in the project folder: note shown, both files end up there', { timeout: 90000 }, async () => {
+  const conLabel = async (h, n) => {
+    await h.tile(n).click();
+    await h.p.waitForFunction(() => document.querySelector('#count').textContent.startsWith('1 photo'));
+    await h.p.click('[data-mode="construction"]');
+    await h.p.selectOption('#conSel', { label: 'CONLEY PROJECT' });
+    await h.p.click('#conGo');
+    await h.p.locator('#stagedBar').waitFor({ state: 'visible' });
+  };
+  const conleyId = (p) => p.evaluate(() => {
+    const nodes = window.__sorter.state.be.nodes;
+    for (const n of nodes.values()) if (n.folder && n.name === 'CONLEY PROJECT' && nodes.get(n.parent)?.name === 'Unfinished Projects') return n.id;
+    return null;
+  });
+  const CON = `${BASE} > Unfinished Projects > CONLEY PROJECT`;
+  // case 1: the project folder already has an IMG_4001.jpg
+  const h = await fresh();
+  const p = h.p;
+  try {
+    await h.open();
+    await h.patrick();
+    const id = await h.idOf('IMG_4001.jpg');
+    await conLabel(h, 'IMG_4001.jpg');
+    const cid = await conleyId(p);
+    assert.ok(cid, 'found CONLEY PROJECT');
+    await p.evaluate((c) => { window.__sorter.state.be.nodes.set('clash1', { id: 'clash1', name: 'IMG_4001.jpg', parent: c, mimeType: 'image/jpeg' }); }, cid);
+    await h.review();
+    const prog = await p.locator('#rvProgress').innerText();
+    assert.match(prog, /same name/);
+    assert.match(prog, /CONLEY PROJECT/);
+    assert.match(prog, /IMG_4001\.jpg/);
+    await h.apply();
+    assert.deepEqual(await h.where(id), { name: 'IMG_4001.jpg', dir: CON });
+    assert.deepEqual(await h.where('clash1'), { name: 'IMG_4001.jpg', dir: CON });
+    const n = await p.evaluate((c) => [...window.__sorter.state.be.nodes.values()].filter((x) => !x.folder && x.name === 'IMG_4001.jpg' && x.parent === c).length, cid);
+    assert.equal(n, 2);
+    reportIf(h.errs);
+  } finally {
+    await h.ctx.close();
+  }
+  // case 2: two photos with the same name in one batch
+  const g = await fresh();
+  const q = g.p;
+  try {
+    await g.open();
+    const id2 = await g.idOf('IMG_4002.jpg');
+    await q.evaluate((i) => { window.__sorter.state.be.nodes.get(i).name = 'IMG_4003.jpg'; }, id2);
+    await g.patrick();
+    const twins = q.locator('#grid .photo').filter({ has: q.locator('.fname', { hasText: /^IMG_4003\.jpg$/ }) });
+    assert.equal(await twins.count(), 2);
+    await twins.nth(0).click();
+    await twins.nth(1).click();
+    await q.waitForFunction(() => document.querySelector('#count').textContent.startsWith('2 photos'));
+    await q.click('[data-mode="construction"]');
+    await q.selectOption('#conSel', { label: 'CONLEY PROJECT' });
+    await q.click('#conGo');
+    await q.locator('#stagedBar').waitFor({ state: 'visible' });
+    await g.review();
+    assert.match(await q.locator('#rvProgress').innerText(), /IMG_4003\.jpg/);
+    reportIf(g.errs);
+  } finally {
+    await g.ctx.close();
+  }
+});
+
+test('L) saved labels belong to one account; bad saved data does not break sign-in', { timeout: 120000 }, async () => {
+  const OTHER = 'sdh-sorter-labels:other@x.com';
+  const DEMO = 'sdh-sorter-labels:demo@spacesdh.example';
+  const h = await fresh();
+  const p = h.p;
+  try {
+    await h.open();
+    await h.patrick();
+    const fid = await h.idOf('IMG_4001.jpg');
+    const parent = await p.evaluate((i) => window.__sorter.state.be.nodes.get(i).parent, fid);
+    const otherVal = JSON.stringify([{ file: { id: fid, name: 'IMG_4001.jpg', parent, mimeType: 'image/jpeg' }, a: { kind: 'unknown' } }]);
+    await p.evaluate(([k, v]) => sessionStorage.setItem(k, v), [OTHER, otherVal]);
+    await p.reload();
+    await p.locator('#grid .pickgrid, #grid .photo').first().waitFor();
+    assert.doesNotMatch(await p.locator('#status').textContent(), /still labeled/);
+    assert.equal(await p.locator('#stagedBar').isHidden(), true);
+    assert.equal(await p.locator('#grid .tag:visible').count(), 0);
+    // label and move as the demo user; the other account's key stays as it was
+    await p.locator('#grid .photo').first().waitFor(); // the reload stays in Patrick
+    await h.label(['IMG_4001.jpg']);
+    assert.equal(await p.evaluate((k) => sessionStorage.getItem(k), OTHER), otherVal);
+    await h.review();
+    await h.apply();
+    assert.equal(await p.evaluate((k) => sessionStorage.getItem(k), OTHER), otherVal, 'other account key unchanged after a move');
+    // garbage under the demo user's own key
+    for (const bad of ['not json', '{}', '[{"file":{"id":"p1"}}]']) {
+      await p.evaluate(([k, v]) => sessionStorage.setItem(k, v), [DEMO, bad]);
+      await p.reload();
+      await p.locator('#app').waitFor({ state: 'visible' });
+      await p.locator('#grid .pickgrid, #grid .photo').first().waitFor();
+      assert.equal(await p.locator('#signinError').isHidden(), true, `sign-in error shown for saved data ${bad}`);
+      assert.equal(await p.locator('#stagedBar').isHidden(), true, `something labeled from ${bad}`);
+      assert.equal(await p.locator('#grid .tag:visible').count(), 0);
+    }
+    reportIf(h.errs);
+  } finally {
+    await h.ctx.close();
+  }
+});
+
+test('S) signing out while sign-in is still loading ends on the sign-in screen with no error', { timeout: 60000 }, async () => {
+  const mockSrc = fs.readFileSync(path.join(ROOT, 'mock.js'), 'utf8');
+  const needle = 'async listFolder(id) {';
+  assert.ok(mockSrc.includes(needle));
+  const patched = mockSrc.replace(needle, `${needle} if (id === config.SORTED_FOLDER_ID) await new Promise((r) => setTimeout(r, 1500));`);
+  const h = await fresh({
+    setup: (p) => p.route(/\/mock\.js$/, (r) => r.fulfill({ status: 200, contentType: 'text/javascript; charset=utf-8', body: patched })),
+  });
+  const p = h.p;
+  try {
+    await p.goto(`${origin}/index.html?demo=1`);
+    await p.locator('#app').waitFor({ state: 'visible' });
+    await p.click('#signoutBtn');
+    await p.waitForTimeout(2500);
+    assert.equal(await p.locator('#signin').isVisible(), true);
+    assert.equal(await p.locator('#app').isHidden(), true);
+    assert.equal(await p.locator('#signinError').isHidden(), true, `error text: ${await p.locator('#signinError').textContent()}`);
+    reportIf(h.errs);
+  } finally {
+    await h.ctx.close();
+  }
+});
+
 test('no console errors, and a report of any cut-off text', () => {
   // Tile file names are cut with an ellipsis by design on small tiles. Tile labels (.tag) wrap, so they are not exempt.
   const tileCaptions = overflowSeen.filter((o) => o.tag === 'span' && /^fname$/.test(String(o.cls).trim()));
