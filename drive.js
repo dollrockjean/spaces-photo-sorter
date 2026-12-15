@@ -236,6 +236,7 @@ export function createDriveBackend({ fetchFn = (...a) => fetch(...a), sleep = (m
           mimeType: f.mimeType,
           parent: id,
           thumb: f.thumbnailLink ? f.thumbnailLink.replace(/=s\d+$/, '=s320') : null,
+          big: f.thumbnailLink ? f.thumbnailLink.replace(/=s\d+$/, '=s1600') : null, // for the preview
           link: f.webViewLink || null,
         }));
       return { folders, files, others };

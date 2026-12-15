@@ -285,6 +285,7 @@ async function loadFolder({ gesture = false } = {}) {
   }
   state.selected.clear();
   state.anchor = null;
+  if ($('#preview').open) $('#preview').close();
   state.version = state.cwd.some((c) => /print/i.test(c.name)) ? 'print' : 'web';
   renderCrumbs();
   renderGrid();
@@ -327,9 +328,9 @@ function renderGrid() {
       <span class="check" aria-hidden="true"></span>
       <span class="fname">${esc(f.name)}</span>
       <span class="tag" hidden></span>
-    </button>${f.mimeType?.startsWith('video/') && f.link
+    </button><div class="acts">${f.mimeType?.startsWith('video/') && f.link
     ? `<a class="open" href="${esc(f.link)}" target="_blank" rel="noopener" title="Open or download in Google Drive" aria-label="Open ${esc(f.name)} in Drive (new tab)">Open in Drive</a>`
-    : ''}</div>`).join('');
+    : ''}<button type="button" class="zoom" data-zoom="${esc(f.id)}" title="See it bigger" aria-label="See ${esc(f.name)} bigger"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="6.5" cy="6.5" r="4.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M10 10l4 4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button></div></div>`).join('');
   cards = new Map([...grid.querySelectorAll('.photo')].map((el) => [el.dataset.id, el]));
   state.files.forEach((f) => updateCard(f.id));
 }
@@ -570,10 +571,10 @@ function onCategory(group, folder) {
 /* ---------- review and move ---------- */
 async function buildPlan() {
   const dirCache = new Map();
-  async function dirNames(path) {
-    const key = path.join('\u0001');
+  async function dirNames(path, base = config.SORTED_FOLDER_ID) {
+    const key = `${base}\u0001${path.join('\u0001')}`;
     if (dirCache.has(key)) return dirCache.get(key);
-    let id = config.SORTED_FOLDER_ID;
+    let id = base;
     for (const seg of path) {
       if (!id) break;
       id = await state.be.findChild(id, seg);
@@ -601,6 +602,8 @@ async function buildPlan() {
   const counters = new Map();
   const items = [];
   const gone = [];
+  const twins = []; // construction photos whose name is already in the project folder (or twice in this batch)
+  const conNames = new Map(); // project folder -> names this batch puts there
   let unknown = 0;
   for (const { file, a } of state.staged.values()) {
     if (a.kind === 'unknown') { unknown += 1; continue; }
@@ -608,7 +611,14 @@ async function buildPlan() {
     if (!now) { gone.push(file); continue; }
     const name = now.name; // renamed by someone meanwhile: Undo must restore the name it has now
     if (a.kind === 'construction') {
-      items.push({ id: file.id, from: file.parent, oldName: name, newName: name, base: 'root', path: [config.UNFINISHED_NAME, a.target] });
+      const path = [config.UNFINISHED_NAME, a.target];
+      // Construction photos keep their names (Rocco's rule), so say when one would sit next to a file of the same
+      // name. Drive keeps both; nothing is overwritten.
+      if (!conNames.has(a.target)) conNames.set(a.target, new Set(await dirNames(path, config.ROOT_FOLDER_ID)));
+      const there = conNames.get(a.target);
+      if (there.has(name)) twins.push({ name, folder: a.target });
+      there.add(name);
+      items.push({ id: file.id, from: file.parent, oldName: name, newName: name, base: 'root', path });
       continue;
     }
     const path = [...(a.root ? [a.root] : []), a.clientFolder, a.type, a.group, a.cat.folder];
@@ -619,7 +629,7 @@ async function buildPlan() {
     const ext = extOf(name);
     items.push({ id: file.id, from: file.parent, oldName: name, newName: buildName(prefix, n, ext), base: 'sorted', path, prefix, n, ext });
   }
-  return { items, unknown, gone };
+  return { items, unknown, gone, twins };
 }
 
 // Right before moving: re-read each destination folder and, if someone else has added photos with the planned
@@ -695,8 +705,16 @@ async function openReview() {
   $('#rvSummary').textContent = n
     ? `${n} photo${n === 1 ? '' : 's'} will move. Missing folders are created. You can undo the batch afterward.`
     : 'Nothing left to move.';
-  $('#rvProgress').textContent = goneNote;
-  $('#rvProgress').className = goneNote ? 'rv-progress bad' : 'rv-progress';
+  let twinNote = '';
+  if (plan.twins.length) {
+    const t = plan.twins.length;
+    const folders = [...new Set(plan.twins.map((x) => x.folder))].join(', ');
+    const shown = plan.twins.slice(0, 5).map((x) => x.name).join(', ');
+    twinNote = `${t} construction photo${t === 1 ? ' has' : 's have'} the same name as a file already in ${folders} (or in this batch): ${shown}${t > 5 ? ` and ${t - 5} more` : ''}. Names stay as they are, so Drive will keep both side by side; nothing is overwritten.`;
+  }
+  const notes = [goneNote, twinNote].filter(Boolean).join(' ');
+  $('#rvProgress').textContent = notes;
+  $('#rvProgress').className = notes ? 'rv-progress bad' : 'rv-progress';
   $('#rvApply').textContent = `Move ${n} photo${n === 1 ? '' : 's'}`;
   $('#rvApply').hidden = !n;
 }
@@ -905,6 +923,48 @@ async function undoLast() {
   }
 }
 
+/* ---------- preview: one photo bigger, to tell the rooms apart ---------- */
+let pvIndex = -1;
+
+function openPreview(id) {
+  pvIndex = state.files.findIndex((f) => f.id === id);
+  if (pvIndex < 0) return;
+  showPreview();
+  if (!$('#preview').open) $('#preview').showModal();
+}
+
+function showPreview() {
+  const f = state.files[pvIndex];
+  if (!f) { if ($('#preview').open) $('#preview').close(); return; }
+  const img = $('#pvImg');
+  const src = f.big || f.thumb;
+  $('#pvNone').hidden = !!src;
+  img.hidden = !src;
+  img.alt = f.name;
+  if (src) img.src = src; else img.removeAttribute('src');
+  $('#pvName').textContent = f.name;
+  $('#pvNote').hidden = !f.mimeType?.startsWith('video/');
+  const open = $('#pvOpen');
+  open.hidden = !f.link;
+  if (f.link) { open.href = f.link; open.setAttribute('aria-label', `Open ${f.name} in Drive (new tab)`); }
+  const s = state.staged.get(f.id);
+  $('#pvTag').hidden = !s;
+  $('#pvTag').textContent = s ? labelOf(s.a) : '';
+  const sel = state.selected.has(f.id);
+  $('#pvSelect').textContent = sel ? 'Selected' : 'Select';
+  $('#pvSelect').setAttribute('aria-pressed', String(sel));
+  $('#pvPos').textContent = `${pvIndex + 1} of ${state.files.length}`;
+  $('#pvPrev').disabled = pvIndex <= 0;
+  $('#pvNext').disabled = pvIndex >= state.files.length - 1;
+}
+
+function stepPreview(d) {
+  const next = pvIndex + d;
+  if (next < 0 || next >= state.files.length) return;
+  pvIndex = next;
+  showPreview();
+}
+
 /* ---------- events ---------- */
 function wire() {
   $('#grid').addEventListener('click', (e) => {
@@ -930,7 +990,7 @@ function wire() {
   });
   $('#selNone').addEventListener('click', () => { state.selected.clear(); refreshSelection(); });
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && !$('#review').open && !e.target.closest?.('input, select, textarea') && state.selected.size) { state.selected.clear(); refreshSelection(); }
+    if (e.key === 'Escape' && !$('#review').open && !$('#preview').open && !e.target.closest?.('input, select, textarea') && state.selected.size) { state.selected.clear(); refreshSelection(); }
   });
 
   $('#crumbs').addEventListener('click', (e) => {
@@ -1024,6 +1084,33 @@ function wire() {
   $('#review').addEventListener('cancel', (e) => { if (state.busy) e.preventDefault(); });
   $('#undoBtn').addEventListener('click', undoLast);
   $('#signoutBtn').addEventListener('click', onSignOut);
+
+  // Preview: the magnifier on a tile opens it; arrows step through the folder; Select works like a tile click.
+  $('#grid').addEventListener('click', (e) => {
+    const z = e.target.closest('.zoom');
+    if (z) openPreview(z.dataset.zoom);
+  });
+  $('#pvPrev').addEventListener('click', () => stepPreview(-1));
+  $('#pvNext').addEventListener('click', () => stepPreview(1));
+  $('#pvClose').addEventListener('click', () => $('#preview').close());
+  $('#pvSelect').addEventListener('click', () => {
+    const f = state.files[pvIndex];
+    if (!f) return;
+    if (state.selected.has(f.id)) state.selected.delete(f.id); else state.selected.add(f.id);
+    state.anchor = f.id;
+    refreshSelection();
+    showPreview();
+  });
+  $('#preview').addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowRight') { e.preventDefault(); stepPreview(1); }
+    if (e.key === 'ArrowLeft') { e.preventDefault(); stepPreview(-1); }
+  });
+  // A big preview Drive will not serve: say so instead of a broken image.
+  $('#pvImg').addEventListener('error', () => {
+    if (!$('#pvImg').getAttribute('src')) return;
+    $('#pvImg').hidden = true;
+    $('#pvNone').hidden = false;
+  });
 
   window.addEventListener('beforeunload', (e) => {
     // Warn before leaving with labels not yet moved, or while photos are moving.

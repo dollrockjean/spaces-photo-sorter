@@ -64,6 +64,27 @@
     </div>
   </dialog>
 
+  <dialog id="preview" class="preview" aria-labelledby="pvName">
+    <div class="pv-top">
+      <h2 id="pvName"></h2>
+      <span id="pvTag" class="pv-tag" hidden></span>
+      <button id="pvClose" type="button" class="ghost">Close</button>
+    </div>
+    <div class="pv-frame">
+      <img id="pvImg" alt="" referrerpolicy="no-referrer">
+      <p id="pvNone" class="muted" hidden>No preview for this file. Open it in Drive to see it.</p>
+    </div>
+    <p id="pvNote" class="muted" hidden>This is a video. Open it in Drive to play it.</p>
+    <div class="pv-actions">
+      <button id="pvPrev" type="button" class="ghost" aria-label="Previous photo">&lsaquo; Previous</button>
+      <span id="pvPos" class="muted"></span>
+      <button id="pvNext" type="button" class="ghost" aria-label="Next photo">Next &rsaquo;</button>
+      <span class="spacer"></span>
+      <a id="pvOpen" class="pv-open" target="_blank" rel="noopener" hidden>Open in Drive</a>
+      <button id="pvSelect" type="button" class="primary" aria-pressed="false">Select</button>
+    </div>
+  </dialog>
+
   <script type="module" src="app.js"></script>
 </body>
 </html>
