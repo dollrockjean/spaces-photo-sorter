@@ -1,7 +1,7 @@
 // Real Drive backend, with a fake fetch: retries, error words, pagination, hidden files. No network.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createDriveBackend, isRetryable, retryDelay, callbackMessage } from '../drive.js';
+import { createDriveBackend, isRetryable, retryDelay, callbackMessage, isNoAccess, missingDriveAccess } from '../drive.js';
 
 const FOLDER = 'application/vnd.google-apps.folder';
 
@@ -142,4 +142,39 @@ test('creating a folder is sent once, and a lost answer finds the folder instead
   ]);
   assert.equal(await be.ensureFolder('P', 'Kitchen'), 'K');
   assert.deepEqual(calls.map((c) => c.opts.method || 'GET'), ['GET', 'POST', 'GET']);
+});
+
+test('a refusal keeps Drive\'s status, so the page can tell "no access" from a lost connection', async () => {
+  const notFound = fakeDrive([reply(404, { error: { message: 'File not found: X.', errors: [{ reason: 'notFound' }] } })]);
+  const e404 = await notFound.be.listFolder('X').catch((e) => e);
+  assert.equal(e404.status, 404);
+  assert.equal(isNoAccess(e404), true);
+
+  const forbidden = fakeDrive([reply(403, { error: { message: 'No access', errors: [{ reason: 'insufficientFilePermissions' }] } })]);
+  const e403 = await forbidden.be.listFolder('X').catch((e) => e);
+  assert.equal(e403.reason, 'insufficientFilePermissions');
+  assert.equal(isNoAccess(e403), true);
+
+  // a rate limit that never lets up is not an access problem
+  const rate = () => reply(403, { error: { message: 'Slow down', errors: [{ reason: 'userRateLimitExceeded' }] } });
+  const limited = fakeDrive([rate(), rate(), rate(), rate()]);
+  const eRate = await limited.be.listFolder('X').catch((e) => e);
+  assert.equal(eRate.status, 403);
+  assert.equal(isNoAccess(eRate), false);
+
+  const down = () => Object.assign(new Error('fetch failed'), { name: 'TypeError' });
+  const offline = fakeDrive([down(), down(), down(), down()]);
+  assert.equal(isNoAccess(await offline.be.listFolder('X').catch((e) => e)), false);
+  assert.equal(isNoAccess(new Error('plain')), false);
+});
+
+test('a sign-in answer without the Drive scope is caught; one with it, or with no scope list, is fine', () => {
+  const drive = 'https://www.googleapis.com/auth/drive';
+  assert.equal(missingDriveAccess({ access_token: 't', scope: 'email profile openid' }), true);
+  assert.equal(missingDriveAccess({ access_token: 't', scope: '' }), true);
+  assert.equal(missingDriveAccess({ access_token: 't', scope: `openid ${drive} email` }), false);
+  assert.equal(missingDriveAccess({ access_token: 't', scope: drive }), false);
+  // drive.file is a narrower scope, not the one this tool needs
+  assert.equal(missingDriveAccess({ access_token: 't', scope: `${drive}.file` }), true);
+  assert.equal(missingDriveAccess({ access_token: 't' }), false);
 });

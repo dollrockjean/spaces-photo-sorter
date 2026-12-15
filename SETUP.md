@@ -42,9 +42,13 @@ Add the new address (scheme and host only, no path) as another Authorized JavaSc
 | Sign-in window was closed | The person closed the Google window | Click Sign in again |
 | Error 400: origin_mismatch (inside the Google window) | The page's address is not an allowed origin | Add it in step 4 |
 | Error 403: access_denied (inside the Google window) | The account is not a test user | Add it under Test users in step 3 |
-| Google Drive said: ... | Drive refused a request (no access to a folder, or a limit was hit) | Check the person can open SDH Project Photos in Drive |
+| Google sign-in did not give the photo sorter access to Drive | On Google's consent screen the Drive box was left unticked | Click Sign in again and tick the box that lets it see and edit Google Drive files |
+| This Google account (...) cannot open the SDH Project Photos folders | The account is signed in but the folders are not shared with it (often the wrong Google account) | Sign out, sign in with the account the folder is shared with, or share SDH Project Photos with that account |
+| Google Drive said: ... | Drive refused a request (a limit was hit, or something else went wrong) | Try again; check the person can open SDH Project Photos in Drive |
 
-Sign-in lasts about an hour per tab. Clicking Move or Undo near the end of that hour renews it first (Google may flash its window). If it still runs out, the page says so: reload and sign in again. While the app is unverified, Google also asks each person to sign in again about once a week.
+Sign-in lasts about an hour per tab. Clicking a folder, "Move these photos now", Move or Undo near the end of that hour renews it first (Google may flash its window). If it still runs out, the page says so: reload and sign in again. Labels not moved yet are kept through the reload. While the app is unverified, Google also asks each person to sign in again about once a week.
+
+Sign out (top right) ends the session in this tab and takes back the page's Drive access, so the next sign-in shows Google's consent screen again.
 
 ## Testing without Google
 

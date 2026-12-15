@@ -120,3 +120,17 @@ test('ready() renews a sign-in that is about to run out, and leaves a fresh one 
   await be.ready(); // token 2 lasts an hour
   assert.equal(g.requests.length, 2);
 });
+
+test('an unticked Drive box at sign-in stops with plain words and makes no Drive call', async () => {
+  fakeGoogle((cfg) => cfg.callback({ access_token: 'tok1', expires_in: 3600, scope: 'openid email' }));
+  const { be, calls } = backend(() => reply(200, { user: { emailAddress: 'a@b.c' } }));
+  await assert.rejects(be.signIn(), /tick the box that lets it see and edit your Google Drive files/);
+  assert.equal(calls.length, 0);
+});
+
+test('a sign-in that grants Drive goes through', async () => {
+  fakeGoogle((cfg) => cfg.callback({ access_token: 'tok1', expires_in: 3600, scope: 'https://www.googleapis.com/auth/drive' }));
+  const { be, calls } = backend(() => reply(200, { user: { emailAddress: 'a@b.c' } }));
+  assert.deepEqual(await be.signIn(), { email: 'a@b.c' });
+  assert.equal(calls[0].auth, 'Bearer tok1');
+});
