@@ -2,7 +2,7 @@ import { config } from './config.js';
 import {
   GROUPS, PROJECT_TYPES, clientFolderName, extOf, prefixFor, buildName, nextNumber, renumberIfTaken, typeToken, clientToken,
 } from './names.js';
-import { isNoAccess } from './drive.js';
+import { isNoAccess, isMissingScope, NO_DRIVE_BOX } from './drive.js';
 
 const params = new URLSearchParams(location.search);
 const demo = params.has('demo');
@@ -39,6 +39,14 @@ const state = {
   busy: false,
 };
 let cards = new Map();
+
+// While photos move (or Undo runs) Sign out is off, so the batch can finish and be logged for Undo.
+function setBusy(on) {
+  state.busy = on;
+  const b = $('#signoutBtn');
+  b.disabled = on;
+  b.title = on ? 'Wait until the photos finish moving' : '';
+}
 
 function say(msg) { $('#status').textContent = msg; }
 
@@ -88,6 +96,7 @@ function restoreLabels() {
 
 // Plain words when Drive refuses because this account has no access (wrong Google account, or not shared).
 function plainError(e, what = 'this folder') {
+  if (isMissingScope(e)) return NO_DRIVE_BOX;
   if (!isNoAccess(e)) return e.message;
   return `This Google account (${state.user?.email || 'unknown'}) cannot open ${what} in Drive. Sign out, then sign in with the account SDH Project Photos is shared with, or ask the folder's owner to share it with this account.`;
 }
@@ -105,15 +114,23 @@ async function boot() {
   }
 }
 
+let signSeq = 0; // bumps on every sign-in and sign-out, so a sign-in still loading steps aside after either
+
 async function onSignIn() {
+  const mine = ++signSeq;
+  const stale = () => mine !== signSeq;
   $('#signinError').hidden = true;
   state.staged = new Map();
   state.selected.clear();
   try {
-    state.be = demo
+    const be = demo
       ? (await import('./mock.js')).createMockBackend()
       : (await import('./drive.js')).createDriveBackend();
-    state.user = await state.be.signIn();
+    if (stale()) return;
+    state.be = be;
+    const user = await be.signIn();
+    if (stale()) return;
+    state.user = user;
     const kept = restoreLabels();
     $('#signin').hidden = true;
     $('#app').hidden = false;
@@ -122,15 +139,19 @@ async function onSignIn() {
     let start;
     try {
       await loadLists();
+      if (stale()) return;
       start = await startPath();
+      if (stale()) return;
     } catch (e) {
       throw new Error(plainError(e, 'the SDH Project Photos folders'));
     }
     renderPanel();
     await openPath(start, { push: 'replace' });
+    if (stale()) return;
     refreshUndo();
     if (kept) say(`${kept} photo${kept === 1 ? '' : 's'} still labeled from before. Press Move when ready.`);
   } catch (e) {
+    if (stale()) return; // signed out (or signing in again) meanwhile: this answer no longer matters
     $('#signin').hidden = false;
     $('#app').hidden = true;
     const el = $('#signinError');
@@ -157,6 +178,7 @@ function onSignOut() {
   state.anchor = null;
   cards = new Map();
   if ($('#review').open) $('#review').close();
+  notice('');
   $('#grid').innerHTML = '';
   $('#who').textContent = '';
   $('#app').hidden = true;
@@ -172,9 +194,19 @@ async function startPath() {
     try {
       const chain = await pathTo(want);
       if (chain[0]?.id === config.ROOT_FOLDER_ID) return chain;
-    } catch { /* gone, or no access: open the start folder instead */ }
+    } catch (e) {
+      if (!isNoAccess(e)) throw e; // a lost connection is not "that folder is gone"
+    }
+    notice('The folder in the link could not be opened (it is gone, not shared with you, or outside SDH Project Photos), so the start folder is shown.');
   }
   return pathTo(config.START_FOLDER_ID);
+}
+
+// One visible line above the photos; cleared by the next folder opened.
+function notice(text) {
+  const el = $('#notice');
+  el.textContent = text;
+  el.hidden = !text;
 }
 
 async function loadLists() {
@@ -216,6 +248,7 @@ async function openPath(cwd, { push = true, gesture = false } = {}) {
     if (push === 'replace' || (push && history.state?.cwd?.at(-1)?.id === id)) history.replaceState(entry, '', urlFor(id));
     else if (push) history.pushState(entry, '', urlFor(id));
   } catch { /* history blocked (rare sandboxed frames): browsing still works */ }
+  if (push !== 'replace') notice('');
   return loadFolder({ gesture });
 }
 
@@ -271,6 +304,8 @@ function renderCrumbs() {
     : '';
 }
 
+let thumbFails = 0; // previews that would not load in the folder on screen
+
 function renderGrid() {
   const grid = $('#grid');
   const pickMode = !state.files.length && state.folders.length > 0;
@@ -282,6 +317,7 @@ function renderGrid() {
     cards = new Map();
     return;
   }
+  thumbFails = 0;
   grid.innerHTML = state.files.map((f) => `
     <div class="tile"><button type="button" class="photo" data-id="${esc(f.id)}" title="${esc(f.name)}" aria-pressed="false">
       ${f.thumb
@@ -497,7 +533,8 @@ function syncStaged() {
 function syncAll() {
   const sel = state.selected.size;
   const hid = state.others.length;
-  $('#folderCount').textContent = `${state.files.length} photo${state.files.length === 1 ? '' : 's'} here${sel ? `, ${sel} selected` : ''}${hid ? `. ${hid} other file${hid === 1 ? '' : 's'} not shown` : ''}`;
+  const bad = thumbFails ? `. ${thumbFails} preview${thumbFails === 1 ? '' : 's'} could not load (reload the page to try again)` : '';
+  $('#folderCount').textContent = `${state.files.length} photo${state.files.length === 1 ? '' : 's'} here${sel ? `, ${sel} selected` : ''}${hid ? `. ${hid} other file${hid === 1 ? '' : 's'} not shown` : ''}${bad}`;
   syncPanel();
   syncStaged();
 }
@@ -553,7 +590,10 @@ async function buildPlan() {
   const srcCache = new Map();
   async function current(file) {
     if (!srcCache.has(file.parent)) {
-      srcCache.set(file.parent, state.be.listFolder(file.parent).then((l) => new Map(l.files.map((f) => [f.id, f]))));
+      srcCache.set(file.parent, state.be.listFolder(file.parent).then(
+        (l) => new Map(l.files.map((f) => [f.id, f])),
+        (e) => { if (isNoAccess(e)) return new Map(); throw e; }, // folder deleted or unshared: nothing to move from it
+      ));
     }
     return (await srcCache.get(file.parent)).get(file.id) || null;
   }
@@ -637,7 +677,7 @@ async function openReview() {
     syncAll();
     const g = plan.gone.length;
     const shown = plan.gone.slice(0, 5).map((f) => f.name).join(', ');
-    goneNote = `${g} labeled photo${g === 1 ? ' is' : 's are'} no longer in ${g === 1 ? 'its' : 'their'} folder (moved or deleted by someone else), so ${g === 1 ? 'it was' : 'they were'} skipped and the label removed: ${shown}${g > 5 ? ` and ${g - 5} more` : ''}.`;
+    goneNote = `${g} labeled photo${g === 1 ? ' is' : 's are'} no longer in ${g === 1 ? 'its' : 'their'} folder (already moved, maybe by someone else, or deleted), so ${g === 1 ? 'it was' : 'they were'} skipped and the label removed: ${shown}${g > 5 ? ` and ${g - 5} more` : ''}.`;
   }
   const groups = new Map();
   plan.items.forEach((it) => {
@@ -662,7 +702,7 @@ async function openReview() {
 
 async function applyPlan() {
   if (!plan || state.busy) return;
-  state.busy = true;
+  setBusy(true);
   $('#rvApply').hidden = true;
   $('#rvCancel').hidden = true;
   const prog = $('#rvProgress');
@@ -670,7 +710,7 @@ async function applyPlan() {
   try {
     await state.be.ready?.();
   } catch (e) {
-    state.busy = false;
+    setBusy(false);
     $('#rvApply').hidden = false;
     $('#rvCancel').hidden = false;
     prog.className = 'rv-progress bad';
@@ -722,7 +762,10 @@ async function applyPlan() {
             await state.be.moveFile(it.id, it.from, to, it.newName);
             moved = true;
           } catch (e) {
-            failed.push({ ...it, error: e.message });
+            failed.push({ ...it, error: e.message, uncertain: !!e.uncertain });
+            // The answer was lost and could not be checked: Drive may have made the move. Log it for Undo with a
+            // flag, so Undo looks where the photo really is before moving it back.
+            if (e.uncertain) record({ id: it.id, oldName: it.oldName, newName: it.newName, from: it.from, to, maybe: true });
           }
           if (moved) {
             done.push({ ...it, to });
@@ -765,6 +808,10 @@ async function applyPlan() {
       const more = failed.length > 10 ? ` and ${failed.length - 10} more` : '';
       const lost = failed.length ? ` ${failed.length} did not move: ${shown}${more}.` : ` Some photos did not move: ${folderError}.`;
       text = `${done.length} moved.${lost} Those photos are still labeled, so you can try again.`;
+      const unsure = failed.filter((f) => f.uncertain);
+      if (unsure.length) {
+        text += ` The connection dropped during ${unsure.length} of those, so ${unsure.length === 1 ? 'it' : 'they'} may have moved after all: check ${unsure.length === 1 ? 'its' : 'their'} new folder before trying again (Undo also covers ${unsure.length === 1 ? 'it' : 'them'}).`;
+      }
     } else {
       text = `Done. ${done.length} photo${done.length === 1 ? '' : 's'} moved and renamed.`;
     }
@@ -775,7 +822,7 @@ async function applyPlan() {
     prog.textContent = text;
     say(text);
   } finally {
-    state.busy = false;
+    setBusy(false);
     plan = null;
     $('#rvCancel').hidden = false;
     $('#rvCancel').textContent = 'Close';
@@ -794,7 +841,7 @@ async function undoLast() {
   const log = getLog();
   const b = log[0];
   if (!b || state.busy) return;
-  state.busy = true;
+  setBusy(true);
   $('#undoBtn').disabled = true;
   try {
     try {
@@ -809,7 +856,16 @@ async function undoLast() {
     if (!window.confirm(`Put ${b.moves.length} photos back where they were and restore their old names? (Batch from ${when}${who}.)`)) return;
     const failed = [];
     for (const m of b.moves) {
-      try { await state.be.moveFile(m.id, m.to, m.from, m.oldName); } catch (e) { failed.push({ move: m, error: e.message }); }
+      try {
+        if (m.maybe) {
+          // Logged when Drive's answer was lost: only move it back if it really is where the move would have put it.
+          const now = await state.be.folderInfo(m.id);
+          if (now.parent !== m.to || now.name !== m.newName) continue;
+        }
+        await state.be.moveFile(m.id, m.to, m.from, m.oldName);
+      } catch (e) {
+        failed.push({ move: m, error: e.message });
+      }
     }
     if (failed.length) {
       b.moves = failed.map((f) => f.move);
@@ -837,7 +893,7 @@ async function undoLast() {
     say(text);
     if (failed.length || refreshError) window.alert(text);
   } finally {
-    state.busy = false;
+    setBusy(false);
     refreshUndo();
   }
 }
@@ -892,15 +948,25 @@ function wire() {
     try { path = await startPath(); } catch (err) { if (state.be === be) $('#grid').innerHTML = `<p class="empty error">${esc(plainError(err))}</p>`; return; }
     if (state.be === be) openPath(path, { push: 'replace' });
   });
-  // A thumbnail Drive will not serve (expired link, no preview yet) becomes the plain file-type tile.
+  // A thumbnail that will not load is tried once more a moment later (Drive's preview server sometimes refuses when
+  // many load at once). If it fails again it becomes the plain file-type tile, and the folder line counts it.
   $('#grid').addEventListener('error', (e) => {
     const img = e.target;
     if (img?.tagName !== 'IMG' || !img.closest('.photo')) return;
+    if (!img.dataset.retried) {
+      const again = img.cloneNode();
+      again.dataset.retried = '1';
+      const shownGrid = $('#grid').firstElementChild;
+      setTimeout(() => { if (img.isConnected && $('#grid').firstElementChild === shownGrid) img.replaceWith(again); }, 1200 + Math.random() * 800);
+      return;
+    }
     const f = state.files.find((x) => x.id === img.closest('.photo').dataset.id);
     const span = document.createElement('span');
     span.className = 'nothumb';
     span.textContent = (f && extOf(f.name).toUpperCase()) || 'FILE';
     img.replaceWith(span);
+    thumbFails += 1;
+    syncAll();
   }, true); // error events do not bubble, so listen on the way down
 
   const panel = $('#panel');

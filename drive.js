@@ -41,11 +41,17 @@ export function missingDriveAccess(resp) {
 }
 export const NO_DRIVE_BOX = 'Google sign-in did not give the photo sorter access to Drive. Click Sign in again and tick the box that lets it see and edit your Google Drive files.';
 
-// True when Drive refused because this Google account cannot open the file or folder (not found or no permission),
-// as opposed to a lost connection or a rate limit.
+// True when Drive refused because this Google account cannot open the file or folder (not found or no permission).
+// Only these reasons: a quota or rate limit is also a 403, and must keep Drive's own words, not blame the account.
+const NO_ACCESS_REASONS = ['forbidden', 'insufficientFilePermissions', 'appNotAuthorizedToFile', 'notFound'];
 export function isNoAccess(err) {
   if (err?.status === 404) return true;
-  return err?.status === 403 && !RATE_REASONS.includes(err.reason || '');
+  return err?.status === 403 && NO_ACCESS_REASONS.includes(err.reason || '');
+}
+
+// True when the token itself lacks Drive access (the Drive box was unticked at sign-in).
+export function isMissingScope(err) {
+  return err?.status === 403 && err.reason === 'insufficientPermissions';
 }
 
 const TIMEOUT_MS = 30000; // one Drive request
@@ -196,7 +202,9 @@ export function createDriveBackend({ fetchFn = (...a) => fetch(...a), sleep = (m
     },
 
     signOut() {
-      if (token) google.accounts.oauth2.revoke(token);
+      try {
+        if (token) google.accounts.oauth2.revoke(token);
+      } catch { /* Google's script gone or the token already dead: still sign out here */ }
       gen += 1;
       pending?.reject(new Error('Signed out.'));
       refreshing = null;
@@ -206,7 +214,7 @@ export function createDriveBackend({ fetchFn = (...a) => fetch(...a), sleep = (m
     },
 
     async folderInfo(id) {
-      const f = await api(`/files/${id}?fields=id,name,parents&supportsAllDrives=true`);
+      const f = await api(`/files/${encodeURIComponent(id)}?fields=id,name,parents&supportsAllDrives=true`);
       return { id: f.id, name: f.name, parent: f.parents?.[0] || null };
     },
 
@@ -260,7 +268,7 @@ export function createDriveBackend({ fetchFn = (...a) => fetch(...a), sleep = (m
 
     async moveFile(id, fromParent, toParent, newName) {
       try {
-        await api(`/files/${id}?addParents=${encodeURIComponent(toParent)}&removeParents=${encodeURIComponent(fromParent)}&supportsAllDrives=true&fields=id`, {
+        await api(`/files/${encodeURIComponent(id)}?addParents=${encodeURIComponent(toParent)}&removeParents=${encodeURIComponent(fromParent)}&supportsAllDrives=true&fields=id`, {
           method: 'PATCH',
           body: JSON.stringify({ name: newName }),
         });
@@ -269,7 +277,14 @@ export function createDriveBackend({ fetchFn = (...a) => fetch(...a), sleep = (m
         // so the file is logged for Undo and never renamed a second time.
         if (e.auth) throw e; // sign-in is gone: a second Drive call would only open a second Google window
         let now = null;
-        try { now = await api(`/files/${id}?fields=parents,name&supportsAllDrives=true`); } catch { /* keep the first error */ }
+        try {
+          now = await api(`/files/${encodeURIComponent(id)}?fields=parents,name&supportsAllDrives=true`);
+        } catch {
+          // Could not check either: the move may or may not have happened. Say so, so the page can log it for
+          // Undo (Undo checks where the file really is) and not claim it surely failed.
+          e.uncertain = true;
+          throw e;
+        }
         if (now?.parents?.includes(toParent) && now.name === newName) return;
         throw e;
       }

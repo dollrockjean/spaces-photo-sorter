@@ -134,3 +134,14 @@ test('a sign-in that grants Drive goes through', async () => {
   assert.deepEqual(await be.signIn(), { email: 'a@b.c' });
   assert.equal(calls[0].auth, 'Bearer tok1');
 });
+
+test('sign out still clears the session when Google cannot revoke the token', async () => {
+  const g = fakeGoogle(okToken('tok1'));
+  g.accounts.oauth2.revoke = () => { throw new Error('gsi gone'); };
+  const { be } = backend(() => reply(200, { user: { emailAddress: 'a@b.c' } }));
+  await be.signIn();
+  assert.doesNotThrow(() => be.signOut());
+  // signed out: the next Drive call has no token and must ask Google again via a new sign-in, not reuse tok1
+  await be.signIn();
+  assert.equal(g.requests.length, 2);
+});

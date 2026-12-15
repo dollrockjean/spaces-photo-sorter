@@ -492,12 +492,10 @@ test('labels survive a reload, then Move names the photos and clears the saved l
   try {
     await h.open();
     await h.patrick();
-    const ids = await Promise.all(['IMG_4001.jpg', 'IMG_4002.jpg'].map(h.idOf));
     await h.label(['IMG_4001.jpg', 'IMG_4002.jpg']);
     assert.match(await p.locator('#stagedText').innerText(), /^2 photos labeled but NOT moved yet/);
     await p.reload();
-    await p.locator('#grid .pickgrid, #grid .photo').first().waitFor();
-    if (await p.locator('#grid .pickgrid').count()) await h.patrick();
+    await p.locator('#grid .photo').first().waitFor();
     await p.locator('#stagedBar').waitFor({ state: 'visible' });
     assert.match(await p.locator('#stagedText').innerText(), /^2 photos labeled/);
     for (const n of ['IMG_4001.jpg', 'IMG_4002.jpg']) {
@@ -512,7 +510,6 @@ test('labels survive a reload, then Move names the photos and clears the saved l
     assert.deepEqual(await h.where(ids2[0]), { name: 'Jachowicz_MainHouse_Kitchen_03.jpg', dir: KITCHEN });
     assert.deepEqual(await h.where(ids2[1]), { name: 'Jachowicz_MainHouse_Kitchen_04.jpg', dir: KITCHEN });
     assert.deepEqual(await h.labelKeys(), [], 'no saved labels remain after the move');
-    assert.ok(ids.every(Boolean));
     reportIf(h.errs);
   } finally {
     await h.ctx.close();
@@ -567,7 +564,8 @@ test('a photo someone else already moved is skipped', { timeout: 60000 }, async 
     assert.match(prog, /no longer in/);
     assert.match(prog, /IMG_4005\.jpg/);
     const list = await p.locator('#rvList').innerText();
-    assert.match(list, /IMG_4006\.jpg|Jachowicz_MainHouse_Kitchen_03\.jpg/);
+    assert.match(list, /IMG_4006\.jpg/);
+    assert.match(list, /Jachowicz_MainHouse_Kitchen_03\.jpg/);
     assert.doesNotMatch(list, /IMG_4005\.jpg/);
     assert.match(await p.locator('#rvApply').innerText(), /Move 1 photo\b(?!s)/);
     await h.apply();
@@ -597,6 +595,7 @@ test('a broken thumbnail falls back to a file-type tile', { timeout: 60000 }, as
     assert.equal(await h.tile('IMG_4010.jpg').locator('img').count(), 0);
     assert.equal((await h.tile('IMG_4010.jpg').locator('.nothumb').innerText()).trim(), 'JPG');
     assert.equal(await h.tile('IMG_4001.jpg').locator('img').count(), 1, 'other tiles keep their picture');
+    assert.match(await p.locator('#folderCount').innerText(), /1 preview could not load/);
   } finally {
     await h.ctx.close();
   }
@@ -647,7 +646,7 @@ test('sign-in error says in plain words that the account cannot open the folders
   }
 });
 
-test('Open in Drive link is big enough to tap (24px on desktop, 44px on a phone)', { timeout: 60000 }, async () => {
+test('Open in Drive link is big enough to tap (28px on desktop, 44px on a phone)', { timeout: 60000 }, async () => {
   const heightOf = (p) => p.evaluate(() => document.querySelector('#grid a.open').getBoundingClientRect().height);
   const d = await fresh();
   try {
@@ -655,7 +654,7 @@ test('Open in Drive link is big enough to tap (24px on desktop, 44px on a phone)
     await d.patrick();
     await d.p.locator('#grid a.open').first().waitFor();
     const hd = await heightOf(d.p);
-    assert.ok(hd >= 24, `desktop link is ${hd}px tall`);
+    assert.ok(hd >= 28, `desktop link is ${hd}px tall`);
     reportIf(d.errs);
   } finally {
     await d.ctx.close();
@@ -670,6 +669,214 @@ test('Open in Drive link is big enough to tap (24px on desktop, 44px on a phone)
     reportIf(m.errs);
   } finally {
     await m.ctx.close();
+  }
+});
+
+// ---- round 2 ----
+const wrapBe = (p, kind, arg) => p.evaluate(([k, a]) => {
+  const be = window.__sorter.state.be;
+  be.__orig = be.__orig || {};
+  if (!be.__orig[k]) be.__orig[k] = be[k].bind(be);
+  const o = be.__orig[k];
+  if (k === 'listFolder') {
+    be.listFolder = async (id) => {
+      if (id === a.id) { const e = new Error(a.message || 'gone'); if (a.status) e.status = a.status; throw e; }
+      return o(id);
+    };
+  } else if (a.delay) {
+    be.moveFile = async (...x) => { await new Promise((r) => setTimeout(r, a.delay)); return o(...x); };
+  } else {
+    be.moveFile = async (...x) => {
+      if (x[0] !== a.id) return o(...x);
+      if (a.move) await o(...x);
+      const e = new Error('The connection dropped.'); e.uncertain = true; throw e;
+    };
+  }
+}, [kind, arg]);
+const unwrapBe = (p, k) => p.evaluate((kk) => { const be = window.__sorter.state.be; if (be.__orig?.[kk]) be[kk] = be.__orig[kk]; }, k);
+
+test('B) a labeled photo whose source folder is gone does not block the others', { timeout: 60000 }, async () => {
+  const h = await fresh();
+  const p = h.p;
+  try {
+    await h.open();
+    await h.patrick();
+    const id1 = await h.idOf('IMG_4001.jpg');
+    await h.label(['IMG_4001.jpg']);
+    await p.locator('#crumbs button', { hasText: 'Pictures To Sort' }).click();
+    await p.locator('#grid .pickgrid button', { hasText: 'Pool house - Print Photos' }).click();
+    await p.locator('#grid .photo').first().waitFor();
+    const pid = await h.idOf('PRINT_7001.jpg');
+    await h.label(['PRINT_7001.jpg']);
+    const poolId = await h.folderId('Pool house - Print Photos');
+    await wrapBe(p, 'listFolder', { id: poolId, status: 404 });
+    await h.review();
+    const prog = await p.locator('#rvProgress').innerText();
+    assert.match(prog, /no longer in/);
+    assert.match(prog, /PRINT_7001\.jpg/);
+    assert.match(await p.locator('#rvApply').innerText(), /^Move 1 photo$/);
+    await h.apply();
+    assert.deepEqual(await h.where(id1), { name: 'Jachowicz_MainHouse_Kitchen_03.jpg', dir: KITCHEN });
+    assert.equal((await h.where(pid)).name, 'PRINT_7001.jpg');
+    reportIf(h.errs);
+  } finally {
+    await h.ctx.close();
+  }
+});
+
+test('C) a failed recheck moves nothing, keeps the labels, and a retry works', { timeout: 60000 }, async () => {
+  const h = await fresh();
+  const p = h.p;
+  try {
+    await h.open();
+    await h.patrick();
+    const ids = await Promise.all(['IMG_4001.jpg', 'IMG_4002.jpg'].map(h.idOf));
+    await h.label(['IMG_4001.jpg', 'IMG_4002.jpg']);
+    await h.review();
+    const logBefore = await p.evaluate(() => localStorage.getItem('sdh-sorter-log'));
+    await wrapBe(p, 'listFolder', { id: await h.kitchenId(), message: 'Google Drive did not answer.' });
+    await p.click('#rvApply');
+    await p.waitForFunction(() => /No photos were moved/.test(document.querySelector('#rvProgress').textContent));
+    assert.match(await p.locator('#rvProgress').innerText(), /did not answer/);
+    for (let i = 0; i < 2; i += 1) assert.equal((await h.where(ids[i])).dir, PATRICK);
+    assert.match((await h.where(ids[0])).name, /^IMG_/);
+    assert.equal(await p.locator('#stagedBar').isVisible(), true);
+    assert.equal(await p.evaluate(() => localStorage.getItem('sdh-sorter-log')), logBefore);
+    await unwrapBe(p, 'listFolder');
+    await p.click('#rvCancel');
+    await p.locator('#review').waitFor({ state: 'hidden' });
+    await h.review();
+    await h.apply();
+    assert.deepEqual(await h.where(ids[0]), { name: 'Jachowicz_MainHouse_Kitchen_03.jpg', dir: KITCHEN });
+    assert.deepEqual(await h.where(ids[1]), { name: 'Jachowicz_MainHouse_Kitchen_04.jpg', dir: KITCHEN });
+    reportIf(h.errs);
+  } finally {
+    await h.ctx.close();
+  }
+});
+
+async function coworkerAddsKitchen03(h) {
+  const kid = await h.kitchenId();
+  await h.p.evaluate((k) => {
+    window.__sorter.state.be.nodes.set('coworker1', { id: 'coworker1', name: 'Jachowicz_MainHouse_Kitchen_03.jpg', parent: k, mimeType: 'image/jpeg' });
+  }, kid);
+}
+
+test('D) Undo after a renumbered batch puts the photos back and leaves the coworker file', { timeout: 60000 }, async () => {
+  const h = await fresh();
+  const p = h.p;
+  try {
+    await h.open();
+    await h.patrick();
+    const ids = await Promise.all(['IMG_4003.jpg', 'IMG_4004.jpg'].map(h.idOf));
+    await h.label(['IMG_4003.jpg', 'IMG_4004.jpg']);
+    await h.review();
+    await coworkerAddsKitchen03(h);
+    await h.apply();
+    assert.equal((await h.where(ids[0])).name, 'Jachowicz_MainHouse_Kitchen_04.jpg');
+    await p.click('#rvCancel');
+    await p.click('#undoBtn');
+    await p.waitForFunction(() => document.querySelector('#status').textContent.startsWith('Undo finished'));
+    assert.deepEqual(await h.where(ids[0]), { name: 'IMG_4003.jpg', dir: PATRICK });
+    assert.deepEqual(await h.where(ids[1]), { name: 'IMG_4004.jpg', dir: PATRICK });
+    assert.deepEqual(await h.where('coworker1'), { name: 'Jachowicz_MainHouse_Kitchen_03.jpg', dir: KITCHEN });
+    reportIf(h.errs);
+  } finally {
+    await h.ctx.close();
+  }
+});
+
+test('E) a mixed batch (finished + construction) renumbers only the finished photos', { timeout: 60000 }, async () => {
+  const h = await fresh();
+  const p = h.p;
+  try {
+    await h.open();
+    await h.patrick();
+    const ids = await Promise.all(['IMG_4001.jpg', 'IMG_4002.jpg', 'IMG_4003.jpg'].map(h.idOf));
+    await h.label(['IMG_4001.jpg', 'IMG_4002.jpg']);
+    await h.tile('IMG_4003.jpg').click();
+    await p.waitForFunction(() => document.querySelector('#count').textContent.startsWith('1 photo'));
+    await p.click('[data-mode="construction"]');
+    await p.selectOption('#conSel', { label: 'CONLEY PROJECT' });
+    await p.click('#conGo');
+    await h.review();
+    await coworkerAddsKitchen03(h);
+    await h.apply();
+    assert.deepEqual(await h.where(ids[2]), { name: 'IMG_4003.jpg', dir: `${BASE} > Unfinished Projects > CONLEY PROJECT` });
+    assert.deepEqual(await h.where(ids[0]), { name: 'Jachowicz_MainHouse_Kitchen_04.jpg', dir: KITCHEN });
+    assert.deepEqual(await h.where(ids[1]), { name: 'Jachowicz_MainHouse_Kitchen_05.jpg', dir: KITCHEN });
+    await p.click('#rvCancel');
+    assert.equal(await p.locator('#undoBtn').innerText(), 'Undo last batch (3)');
+    reportIf(h.errs);
+  } finally {
+    await h.ctx.close();
+  }
+});
+
+for (const moved of [true, false]) {
+  test(`F) a lost answer (${moved ? 'the move did happen' : 'the move did not happen'}), then Undo`, { timeout: 60000 }, async () => {
+    const h = await fresh();
+    const p = h.p;
+    try {
+      await h.open();
+      await h.patrick();
+      const ids = await Promise.all(['IMG_4001.jpg', 'IMG_4002.jpg'].map(h.idOf));
+      await h.label(['IMG_4001.jpg', 'IMG_4002.jpg']);
+      await h.review();
+      await wrapBe(p, 'moveFile', { id: ids[0], move: moved });
+      await p.click('#rvApply');
+      await p.waitForFunction(() => /moved\./.test(document.querySelector('#rvProgress').textContent) && !/Moving/.test(document.querySelector('#rvProgress').textContent));
+      const prog = await p.locator('#rvProgress').innerText();
+      assert.match(prog, /1 moved/);
+      assert.match(prog, /may have moved after all/);
+      await unwrapBe(p, 'moveFile');
+      await p.click('#rvCancel');
+      await p.locator('#review').waitFor({ state: 'hidden' });
+      await p.click('#undoBtn');
+      await p.waitForFunction(() => /^Undo/.test(document.querySelector('#status').textContent) && !/Undoing/.test(document.querySelector('#status').textContent));
+      assert.doesNotMatch(await p.locator('#status').textContent(), /could not be moved back/);
+      assert.deepEqual(await h.where(ids[0]), { name: 'IMG_4001.jpg', dir: PATRICK });
+      assert.deepEqual(await h.where(ids[1]), { name: 'IMG_4002.jpg', dir: PATRICK });
+      reportIf(h.errs);
+    } finally {
+      await h.ctx.close();
+    }
+  });
+}
+
+test('G) a link to an unknown folder opens the start folder with a visible notice', { timeout: 60000 }, async () => {
+  const h = await fresh();
+  const p = h.p;
+  try {
+    await h.open(`${origin}/index.html?demo=1#f=nope`);
+    await p.locator('#notice').waitFor({ state: 'visible' });
+    assert.match(await p.locator('#notice').innerText(), /could not be opened/);
+    await h.patrick();
+    assert.equal(await p.locator('#notice').isHidden(), true);
+    reportIf(h.errs);
+  } finally {
+    await h.ctx.close();
+  }
+});
+
+test('H) Sign out is off while a move runs', { timeout: 60000 }, async () => {
+  const h = await fresh();
+  const p = h.p;
+  try {
+    await h.open();
+    await h.patrick();
+    await h.label(['IMG_4001.jpg']);
+    await h.review();
+    await wrapBe(p, 'moveFile', { delay: 800 });
+    await p.click('#rvApply');
+    await p.waitForFunction(() => /Moving/.test(document.querySelector('#rvProgress').textContent));
+    assert.equal(await p.locator('#signoutBtn').isDisabled(), true);
+    await p.waitForFunction(() => /^Done\./.test(document.querySelector('#rvProgress').textContent));
+    await p.waitForFunction(() => !document.querySelector('#signoutBtn').disabled);
+    assert.equal(await p.locator('#signoutBtn').isEnabled(), true);
+    reportIf(h.errs);
+  } finally {
+    await h.ctx.close();
   }
 });
 

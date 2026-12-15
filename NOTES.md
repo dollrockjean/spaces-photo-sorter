@@ -27,13 +27,15 @@
 - Undo log lives in the browser (localStorage), so it is per person and per computer.
 
 ## Added 2026-12-15 (branch burn-12-15)
-- Back and Forward move between folders. The address ends in `#f=<folder id>`, so a reload (or a copied link) opens the same folder. A link to a folder outside SDH Project Photos, or one that is gone, opens Pictures To Sort instead.
+- Back and Forward move between folders. The address ends in `#f=<folder id>`, so a reload (or a copied link) opens the same folder. A link to a folder outside SDH Project Photos, or one that is gone or not shared, opens Pictures To Sort instead and says so above the photos.
 - Labels not moved yet are kept for the tab (sessionStorage, per Google account). A reload, or signing in again after Google's hour runs out, brings them back. Closing the tab still drops them (the page warns first).
-- Sign out button in the header (asks first if labels would be dropped).
+- Sign out button in the header (asks first if labels would be dropped; off while photos are moving).
 - Two people sorting into the same room folder: right before moving, each destination folder is read again. If someone else took the planned numbers since the review, the batch moves on to the next free numbers and the result says so.
-- Review skips photos someone else already moved or deleted since they were labeled, and removes their labels, so a photo is never renamed twice.
+- Review skips photos someone else already moved or deleted since they were labeled (or whose folder was deleted), and removes their labels, so a photo is never renamed twice.
+- If the connection drops so badly during a move that the page cannot tell whether Drive made it, the result says the photo may have moved, and the move is logged for Undo; Undo checks where the photo really is before moving it back.
 - Folder clicks and Review renew a sign-in that is about to run out, while the click still lets Google open its window.
-- Plain messages for two first-run traps: signing in with a Google account the folders are not shared with, and unticking the Drive box on Google's consent screen.
+- Plain messages for two first-run traps: signing in with a Google account the folders are not shared with, and unticking the Drive box on Google's consent screen. Quota and rate limits keep Drive's own words.
+- A thumbnail that will not load is tried once more, then becomes a plain file-type tile, and the folder line counts it.
 - Open in Drive link: 28px tall with a mouse, 44px on touch screens and phone widths.
 - Test with: `python3 -m http.server 8765` then `http://127.0.0.1:8765/index.html?demo=1`
 

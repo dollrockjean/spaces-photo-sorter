@@ -1,7 +1,7 @@
 // Real Drive backend, with a fake fetch: retries, error words, pagination, hidden files. No network.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createDriveBackend, isRetryable, retryDelay, callbackMessage, isNoAccess, missingDriveAccess } from '../drive.js';
+import { createDriveBackend, isRetryable, retryDelay, callbackMessage, isNoAccess, isMissingScope, missingDriveAccess } from '../drive.js';
 
 const FOLDER = 'application/vnd.google-apps.folder';
 
@@ -177,4 +177,37 @@ test('a sign-in answer without the Drive scope is caught; one with it, or with n
   // drive.file is a narrower scope, not the one this tool needs
   assert.equal(missingDriveAccess({ access_token: 't', scope: `${drive}.file` }), true);
   assert.equal(missingDriveAccess({ access_token: 't' }), false);
+});
+
+test('quota and daily limits are not blamed on the Google account', () => {
+  for (const reason of ['dailyLimitExceeded', 'quotaExceeded', 'sharingRateLimitExceeded', 'rateLimitExceeded', '']) {
+    assert.equal(isNoAccess({ status: 403, reason }), false, reason || '(no reason)');
+  }
+  for (const reason of ['insufficientFilePermissions', 'forbidden', 'appNotAuthorizedToFile']) {
+    assert.equal(isNoAccess({ status: 403, reason }), true, reason);
+  }
+  // a token without the Drive scope is its own case, with its own message
+  assert.equal(isNoAccess({ status: 403, reason: 'insufficientPermissions' }), false);
+  assert.equal(isMissingScope({ status: 403, reason: 'insufficientPermissions' }), true);
+  assert.equal(isMissingScope({ status: 403, reason: 'insufficientFilePermissions' }), false);
+});
+
+test('a move whose answer was lost and could not be checked is marked uncertain, not plainly failed', async () => {
+  const down = () => Object.assign(new Error('fetch failed'), { name: 'TypeError' });
+  // 4 tries of the move, then 4 tries of the check: all lost
+  const { be, calls } = fakeDrive([down(), down(), down(), down(), down(), down(), down(), down()]);
+  const err = await be.moveFile('P1', 'FROM', 'TO', 'New_01.jpg').catch((e) => e);
+  assert.match(err.message, /Could not reach Google Drive/);
+  assert.equal(err.uncertain, true);
+  assert.equal(calls.length, 8);
+  // a check that answers "not moved" is a certain failure
+  const checked = fakeDrive([down(), down(), down(), down(), reply(200, { parents: ['FROM'], name: 'IMG_1.jpg' })]);
+  const err2 = await checked.be.moveFile('P1', 'FROM', 'TO', 'New_01.jpg').catch((e) => e);
+  assert.equal(err2.uncertain, undefined);
+});
+
+test('ids from the address are encoded, so they cannot change the request', async () => {
+  const { be, calls } = fakeDrive([reply(200, { id: 'x', name: 'n', parents: ['p'] })]);
+  await be.folderInfo('a/../about?x=1#y');
+  assert.match(calls[0].url, /\/files\/a%2F\.\.%2Fabout%3Fx%3D1%23y\?fields=/);
 });
