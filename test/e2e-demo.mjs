@@ -2416,10 +2416,45 @@ test('M-b) when the sign-in cannot be renewed during Undo, Undo stops and keeps 
     await p.click('#rvCancel');
     await signInRunsOutAfter(p, 1);
     await p.click('#undoBtn');
-    await p.waitForFunction(() => document.querySelector('#notice').textContent.startsWith('Undo finished'));
-    assert.match(await p.locator('#notice').innerText(), /^Undo finished\. 2 photos could not be moved back: .*First error: Your Google sign-in ran out\. Reload the page and sign in again\. Press Undo to try those again\./);
+    await p.waitForFunction(() => document.querySelector('#notice').textContent.startsWith('Undo stopped'));
+    const text = await p.locator('#notice').innerText();
+    assert.match(text, /^Undo stopped\. 1 photo is back\. Your Google sign-in ran out\. Reload the page and sign in again\. The other 2 photos stay in Undo: press Undo again once signed in\.$/);
+    assert.doesNotMatch(text, /could not be moved back/);
     assert.equal(await p.evaluate(() => window.__moveCalls), 2, 'no try after the sign-in was lost');
     assert.equal(await p.locator('#undoBtn').innerText(), 'Undo last batch (2)');
+    reportIf(h.errs);
+  } finally {
+    await h.ctx.close();
+  }
+});
+
+test('M-c) Undo that hits a real failure and then a lost sign-in names both, and counts only the untried as staying in Undo', { timeout: 60000 }, async () => {
+  const h = await fresh();
+  const p = h.p;
+  try {
+    await h.open();
+    await h.patrick();
+    await h.label(['IMG_4003.jpg', 'IMG_4004.jpg', 'IMG_4005.jpg']);
+    await h.review();
+    await h.apply();
+    await p.click('#rvCancel');
+    const first = await p.evaluate(() => JSON.parse(localStorage.getItem('sdh-sorter-log'))[0].moves[0].newName);
+    // First move back: Drive server error. Second: the sign-in cannot be renewed. Third: never tried.
+    await p.evaluate(() => {
+      const be = window.__sorter.state.be;
+      let n = 0;
+      be.moveFile = async () => {
+        n += 1;
+        if (n === 1) throw Object.assign(new Error('Google Drive said: Backend Error.'), { status: 500 });
+        throw Object.assign(new Error('Your Google sign-in ran out. Reload the page and sign in again.'), { auth: true });
+      };
+    });
+    await p.click('#undoBtn');
+    await p.waitForFunction(() => document.querySelector('#notice').textContent.startsWith('Undo stopped'));
+    const text = await p.locator('#notice').innerText();
+    assert.ok(text.startsWith('Undo stopped. 0 photos are back. Your Google sign-in ran out. Reload the page and sign in again. The other 2 photos stay in Undo: press Undo again once signed in.'), text);
+    assert.ok(text.endsWith(` Before that, 1 photo could not be moved back: ${first}. First error: Google Drive said: Backend Error.`), text);
+    assert.equal(await p.locator('#undoBtn').innerText(), 'Undo last batch (3)');
     reportIf(h.errs);
   } finally {
     await h.ctx.close();

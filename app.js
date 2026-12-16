@@ -923,6 +923,8 @@ async function undoLast() {
     const homeless = []; // the photo is there, but the folder it came from is gone or cannot be opened: same
     let back = 0;
     let notMoved = 0;
+    let undoAuth = null; // why Undo stopped early (the sign-in could not be renewed)
+    let untried = 0; // photos Undo did not get to after that
     // A big batch takes a while to put back: show how far it is (every 10 photos, so a screen reader is not flooded).
     $('#undoBtn').textContent = 'Undoing…';
     for (const [i, m] of b.moves.entries()) {
@@ -944,6 +946,8 @@ async function undoLast() {
         if (e.auth) {
           // The sign-in could not be renewed: keep this photo and the rest of the batch for the next Undo.
           b.moves.slice(i).forEach((x) => failed.push({ move: x, error: e.message }));
+          undoAuth = e.message;
+          untried = b.moves.length - i;
           break;
         }
         if (isNoAccess(e)) (e.fileExists ? homeless : lost).push(m);
@@ -966,13 +970,26 @@ async function undoLast() {
     } catch (e) {
       refreshError = e.message;
     }
+    const isBack = `${back} photo${back === 1 ? ' is' : 's are'} back.`;
     let text;
-    if (failed.length) {
+    if (undoAuth) {
+      // Not "could not be moved back": these were never tried. Promise "stays in Undo" only if the record was saved.
+      const n = untried;
+      const these = `The other ${n} photo${n === 1 ? '' : 's'}`;
+      let where = `${n === 1 ? 'stays' : 'stay'} in Undo: press Undo again once signed in.`;
+      if (at < 0) where = `${n === 1 ? 'was' : 'were'} not put back, and this batch is no longer in Undo (another tab changed it).`;
+      else if (storageBad) where = `${n === 1 ? 'stays' : 'stay'} in Undo only until this page is closed or reloaded (this browser would not save the Undo record).`;
+      text = `Undo stopped. ${isBack} ${undoAuth} ${these} ${where}`;
+      const earlier = failed.slice(0, failed.length - untried); // real failures before the stop
+      if (earlier.length) {
+        text += ` Before that, ${earlier.length} photo${earlier.length === 1 ? '' : 's'} could not be moved back: ${earlier.slice(0, 10).map((f) => f.move.newName).join(', ')}${earlier.length > 10 ? ` and ${earlier.length - 10} more` : ''}. First error: ${earlier[0].error.replace(/\.+$/, '')}.`;
+      }
+    } else if (failed.length) {
       const shown = failed.slice(0, 10).map((f) => f.move.newName).join(', ');
       const more = failed.length > 10 ? ` and ${failed.length - 10} more` : '';
-      text = `Undo finished. ${failed.length} photo${failed.length === 1 ? '' : 's'} could not be moved back: ${shown}${more}. First error: ${failed[0].error.replace(/\.+$/, '')}. Press Undo to try those again.`;
+      text = `Undo finished. ${isBack} ${failed.length} photo${failed.length === 1 ? '' : 's'} could not be moved back: ${shown}${more}. First error: ${failed[0].error.replace(/\.+$/, '')}. Press Undo to try those again.`;
     } else {
-      text = `Undo finished. ${back} photo${back === 1 ? ' is' : 's are'} back.`;
+      text = `Undo finished. ${isBack}`;
     }
     if (notMoved) text += ` ${notMoved} ${notMoved === 1 ? 'was' : 'were'} not where this batch would have put ${notMoved === 1 ? 'it' : 'them'} (the move never happened, or ${notMoved === 1 ? 'it was' : 'they were'} moved again since), so ${notMoved === 1 ? 'it was' : 'they were'} left as ${notMoved === 1 ? 'it is' : 'they are'}.`;
     if (homeless.length) {
