@@ -280,3 +280,12 @@ test('a refused move whose photo is still in its old folder says the photo exist
   assert.equal(e2.fileExists, undefined);
   assert.equal(e2.uncertain, undefined);
 });
+
+test('folderInfo gives every parent, and null (not an empty list) when Drive hides the folder', async () => {
+  const { be } = fakeDrive([
+    reply(200, { id: 'x', name: 'n.jpg', parents: ['p1', 'p2'] }),
+    reply(200, { id: 'y', name: 'm.jpg' }),
+  ]);
+  assert.deepEqual(await be.folderInfo('x'), { id: 'x', name: 'n.jpg', parent: 'p1', parents: ['p1', 'p2'] });
+  assert.deepEqual(await be.folderInfo('y'), { id: 'y', name: 'm.jpg', parent: null, parents: null });
+});

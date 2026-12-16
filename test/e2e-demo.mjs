@@ -2265,6 +2265,104 @@ test('U-p) a running Undo shows how far it is above the photos, and the Undo but
   }
 });
 
+test('U-c) a photo someone else moved or renamed after the batch is left alone by Undo, and Undo does not get stuck on it', { timeout: 60000 }, async () => {
+  const h = await fresh();
+  const p = h.p;
+  try {
+    await h.open();
+    await h.patrick();
+    const ids = await Promise.all(['IMG_4003.jpg', 'IMG_4004.jpg', 'IMG_4005.jpg'].map(h.idOf));
+    await h.label(['IMG_4003.jpg', 'IMG_4004.jpg', 'IMG_4005.jpg']);
+    await h.review();
+    await h.apply();
+    await p.click('#rvCancel');
+    const moved = await Promise.all(ids.map(h.where));
+    // A coworker moves the first photo on to another folder, and renames the second where it is.
+    const otherDir = await p.evaluate(() => {
+      const nodes = window.__sorter.state.be.nodes;
+      for (const n of nodes.values()) if (n.folder && n.name === 'Pictures To Sort') return n.id;
+      return null;
+    });
+    assert.ok(otherDir);
+    await p.evaluate(([a, b, dir]) => {
+      const nodes = window.__sorter.state.be.nodes;
+      nodes.get(a).parent = dir;
+      nodes.get(b).name = 'Kitchen_by_coworker.jpg';
+    }, [ids[0], ids[1], otherDir]);
+    h.dialogs.length = 0;
+    await p.click('#undoBtn');
+    await p.waitForFunction(() => document.querySelector('#notice').textContent.startsWith('Undo finished'));
+    const text = await p.locator('#notice').innerText();
+    assert.match(text, /^Undo finished\. 1 photo is back\. 2 were not where this batch would have put them/);
+    assert.doesNotMatch(text, /could not be moved back|Press Undo to try/);
+    // The coworker's work stands; only the untouched photo went back.
+    assert.equal((await h.where(ids[0])).dir, `${BASE} > Pictures To Sort`);
+    assert.equal((await h.where(ids[0])).name, moved[0].name);
+    assert.deepEqual(await h.where(ids[1]), { name: 'Kitchen_by_coworker.jpg', dir: moved[1].dir });
+    assert.deepEqual(await h.where(ids[2]), { name: 'IMG_4005.jpg', dir: PATRICK });
+    // The batch is closed, so Undo moves on instead of failing on the same photos every time.
+    assert.equal(await p.evaluate(() => JSON.parse(localStorage.getItem('sdh-sorter-log') || '[]').length), 0);
+    assert.equal(await p.locator('#undoBtn').isDisabled(), true);
+    assert.ok(h.dialogs.some((d) => /were not where this batch would have put them/.test(d)), 'a pop-up says so');
+    reportIf(h.errs);
+  } finally {
+    await h.ctx.close();
+  }
+});
+
+test('U-d) Undo counts a photo that is already back (an earlier Undo cut short) as back, not as moved by someone else', { timeout: 60000 }, async () => {
+  const h = await fresh();
+  const p = h.p;
+  try {
+    await h.open();
+    await h.patrick();
+    const ids = await Promise.all(['IMG_4003.jpg', 'IMG_4004.jpg'].map(h.idOf));
+    await h.label(['IMG_4003.jpg', 'IMG_4004.jpg']);
+    await h.review();
+    await h.apply();
+    await p.click('#rvCancel');
+    const patrickId = await p.evaluate(() => window.__sorter.state.cwd.at(-1).id);
+    // The first photo is already back in Patrick under its old name, as an Undo that stopped halfway would leave it.
+    await p.evaluate(([a, dir]) => { const n = window.__sorter.state.be.nodes.get(a); n.parent = dir; n.name = 'IMG_4003.jpg'; }, [ids[0], patrickId]);
+    await p.click('#undoBtn');
+    await p.waitForFunction(() => document.querySelector('#notice').textContent.startsWith('Undo finished'));
+    const text = await p.locator('#notice').innerText();
+    assert.match(text, /^Undo finished\. 2 photos are back\.$/);
+    assert.deepEqual(await h.where(ids[0]), { name: 'IMG_4003.jpg', dir: PATRICK });
+    assert.deepEqual(await h.where(ids[1]), { name: 'IMG_4004.jpg', dir: PATRICK });
+    reportIf(h.errs);
+  } finally {
+    await h.ctx.close();
+  }
+});
+
+test('U-e) when Drive hides a photo\'s folder from this account, Undo still tries the move instead of skipping it', { timeout: 60000 }, async () => {
+  const h = await fresh();
+  const p = h.p;
+  try {
+    await h.open();
+    await h.patrick();
+    const id = await h.idOf('IMG_4003.jpg');
+    await h.label(['IMG_4003.jpg']);
+    await h.review();
+    await h.apply();
+    await p.click('#rvCancel');
+    // Drive leaves the parents out when this account cannot see the folder.
+    await p.evaluate((x) => {
+      const be = window.__sorter.state.be;
+      const o = be.folderInfo.bind(be);
+      be.folderInfo = async (i) => (i === x ? { ...(await o(i)), parent: null, parents: null } : o(i));
+    }, id);
+    await p.click('#undoBtn');
+    await p.waitForFunction(() => document.querySelector('#notice').textContent.startsWith('Undo finished'));
+    assert.match(await p.locator('#notice').innerText(), /^Undo finished\. 1 photo is back\.$/);
+    assert.deepEqual(await h.where(id), { name: 'IMG_4003.jpg', dir: PATRICK });
+    reportIf(h.errs);
+  } finally {
+    await h.ctx.close();
+  }
+});
+
 /* ---------- Hide labeled ---------- */
 const shownTiles = (p) => p.locator('#grid .tile:not([hidden]) .photo');
 const selectedLabeled = (p) => p.evaluate(() => [...window.__sorter.state.selected].filter((id) => window.__sorter.state.staged.has(id)).length);

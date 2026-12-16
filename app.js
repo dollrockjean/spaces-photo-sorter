@@ -916,11 +916,16 @@ async function undoLast() {
     for (const [i, m] of b.moves.entries()) {
       if (i % 10 === 0) notice(`Putting photos back: ${i} of ${b.moves.length}…`);
       try {
-        if (m.maybe) {
-          // Logged when Drive's answer was lost: only move it back if it really is where the move would have put it.
-          const now = await state.be.folderInfo(m.id);
-          if (now.parent !== m.to || now.name !== m.newName) { notMoved += 1; continue; }
-        }
+        // Only put back a photo that is still where this batch put it, under the name it gave. If someone moved or
+        // renamed it since (or, for a move logged in doubt, the move never happened), their version stands, and
+        // Undo does not fail on it every time it is pressed.
+        const now = await state.be.folderInfo(m.id);
+        const parents = now.parents ?? (now.parent ? [now.parent] : null); // null: Drive hides the folder from this account
+        // Already back (an earlier Undo that was cut short): count it, do not move it. Not for a move logged in doubt:
+        // there the photo still being in its old place means the move never happened, and the result says that.
+        if (!m.maybe && parents?.includes(m.from) && now.name === m.oldName) { back += 1; continue; }
+        // When the folder is hidden, try the move: Drive's refusal is then reported for what it is.
+        if ((parents && !parents.includes(m.to)) || now.name !== m.newName) { notMoved += 1; continue; }
         await state.be.moveFile(m.id, m.to, m.from, m.oldName);
         back += 1;
       } catch (e) {
@@ -948,7 +953,7 @@ async function undoLast() {
     if (failed.length) {
       const shown = failed.slice(0, 10).map((f) => f.move.newName).join(', ');
       const more = failed.length > 10 ? ` and ${failed.length - 10} more` : '';
-      text = `Undo finished. ${failed.length} photo${failed.length === 1 ? '' : 's'} could not be moved back: ${shown}${more}. First error: ${failed[0].error}. Press Undo to try those again.`;
+      text = `Undo finished. ${failed.length} photo${failed.length === 1 ? '' : 's'} could not be moved back: ${shown}${more}. First error: ${failed[0].error.replace(/\.+$/, '')}. Press Undo to try those again.`;
     } else {
       text = `Undo finished. ${back} photo${back === 1 ? ' is' : 's are'} back.`;
     }

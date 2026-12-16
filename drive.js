@@ -250,7 +250,8 @@ export function createDriveBackend({ fetchFn = (...a) => fetch(...a), sleep = (m
 
     async folderInfo(id) {
       const f = await api(`/files/${encodeURIComponent(id)}?fields=id,name,parents&supportsAllDrives=true`);
-      return { id: f.id, name: f.name, parent: f.parents?.[0] || null };
+      // parents is left out when this account cannot see the folder: then it is null ("cannot tell"), not [].
+      return { id: f.id, name: f.name, parent: f.parents?.[0] || null, parents: Array.isArray(f.parents) ? f.parents : null };
     },
 
     async listFolder(id) {
