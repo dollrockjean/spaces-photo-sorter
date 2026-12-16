@@ -919,7 +919,7 @@ async function undoLast() {
       text = `Undo finished. ${failed.length} photo${failed.length === 1 ? '' : 's'} could not be moved back: ${shown}${more}. First error: ${failed[0].error}. Press Undo to try those again.`;
     } else {
       text = `Undo finished. ${back} photo${back === 1 ? ' is' : 's are'} back.`;
-      if (notMoved) text += ` ${notMoved} had never moved (the connection dropped before Drive made the move), so ${notMoved === 1 ? 'it was' : 'they were'} left where ${notMoved === 1 ? 'it is' : 'they are'}.`;
+      if (notMoved) text += ` ${notMoved} ${notMoved === 1 ? 'was' : 'were'} not where this batch would have put ${notMoved === 1 ? 'it' : 'them'} (the move never happened, or ${notMoved === 1 ? 'it was' : 'they were'} moved again since), so ${notMoved === 1 ? 'it was' : 'they were'} left as ${notMoved === 1 ? 'it is' : 'they are'}.`;
     }
     if (lost.length) {
       const names = lost.slice(0, 10).map((m) => m.newName).join(', ');

@@ -392,11 +392,12 @@ async function fresh({ viewport = { width: 1280, height: 800 }, extra = {}, setu
   const errs = [];
   p.on('console', (m) => { if (m.type() === 'error') errs.push(`console: ${m.text()}`); });
   p.on('pageerror', (e) => errs.push(`pageerror: ${e.message}`));
-  p.on('dialog', (d) => d.accept());
+  const dialogs = [];
+  p.on('dialog', (d) => { dialogs.push(d.message()); d.accept(); });
   await p.route(/^https?:\/\/(?!127\.0\.0\.1)/, (r) => r.fulfill({ status: 200, contentType: 'text/css', body: '' }));
   if (setup) await setup(p);
   const h = {
-    ctx, p, errs,
+    ctx, p, errs, dialogs,
     tile: (name) => p.locator('#grid .photo').filter({ has: p.locator('.fname', { hasText: new RegExp(`^${reEsc(name)}$`) }) }),
     idOf: (name) => p.evaluate((nm) => {
       for (const n of window.__sorter.state.be.nodes.values()) if (!n.folder && n.name === nm) return n.id;
@@ -583,6 +584,8 @@ test('a broken thumbnail falls back to a file-type tile', { timeout: 60000 }, as
   const h = await fresh();
   const p = h.p;
   try {
+    let thumbReqs = 0;
+    p.on('request', (r) => { if (r.url().endsWith('/no-such-thumb.png')) thumbReqs += 1; });
     await h.open();
     // A reload builds a fresh fake Drive, so set the bad thumbnail, then open Patrick without reloading.
     const id = await h.idOf('IMG_4010.jpg');
@@ -600,6 +603,9 @@ test('a broken thumbnail falls back to a file-type tile', { timeout: 60000 }, as
     await p.locator('#crumbs button', { hasText: 'Pictures To Sort' }).click();
     await p.locator('#grid .pickgrid').waitFor();
     assert.doesNotMatch(await p.locator('#folderCount').innerText(), /preview/);
+    await p.waitForTimeout(3000); // a third try would have shown up by now
+    assert.equal(thumbReqs, 2, 'one try plus exactly one retry');
+    reportIf(h.errs.filter((e) => !/^console: Failed to load resource/.test(e)));
   } finally {
     await h.ctx.close();
   }
@@ -687,11 +693,17 @@ const wrapBe = (p, kind, arg) => p.evaluate(([k, a]) => {
       if (id === a.id) { const e = new Error(a.message || 'gone'); if (a.status) e.status = a.status; throw e; }
       return o(id);
     };
+  } else if (k === 'folderInfo') {
+    be.folderInfo = async (id) => {
+      if (id === a.id) { const e = new Error(a.message || 'File not found'); if (a.status) e.status = a.status; throw e; }
+      return o(id);
+    };
   } else if (a.delay) {
     be.moveFile = async (...x) => { await new Promise((r) => setTimeout(r, a.delay)); return o(...x); };
   } else {
     be.moveFile = async (...x) => {
       if (x[0] !== a.id) return o(...x);
+      if (a.status) throw Object.assign(new Error(a.message || 'File not found'), { status: a.status });
       if (a.move) await o(...x);
       const e = new Error('The connection dropped.'); e.uncertain = true; throw e;
     };
@@ -842,7 +854,7 @@ for (const moved of [true, false]) {
       assert.doesNotMatch(await p.locator('#status').textContent(), /could not be moved back/);
       // Undo only counts photos it really moved back
       if (moved) assert.match(await p.locator('#status').textContent(), /Undo finished\. 2 photos are back\.$/);
-      else assert.match(await p.locator('#status').textContent(), /Undo finished\. 1 photo is back\. 1 had never moved/);
+      else assert.match(await p.locator('#status').textContent(), /Undo finished\. 1 photo is back\. 1 was not where this batch would have put it/);
       assert.deepEqual(await h.where(ids[0]), { name: 'IMG_4001.jpg', dir: PATRICK });
       assert.deepEqual(await h.where(ids[1]), { name: 'IMG_4002.jpg', dir: PATRICK });
       reportIf(h.errs);
@@ -1179,7 +1191,7 @@ test('S) signing out while sign-in is still loading ends on the sign-in screen w
   const mockSrc = fs.readFileSync(path.join(ROOT, 'mock.js'), 'utf8');
   const needle = 'async listFolder(id) {';
   assert.ok(mockSrc.includes(needle));
-  const patched = mockSrc.replace(needle, `${needle} if (id === config.SORTED_FOLDER_ID) await new Promise((r) => setTimeout(r, 1500));`);
+  const patched = mockSrc.replace(needle, `${needle} if (id === config.SORTED_FOLDER_ID) { await new Promise((r) => setTimeout(r, 1500)); window.__listDone = true; }`);
   const h = await fresh({
     setup: (p) => p.route(/\/mock\.js$/, (r) => r.fulfill({ status: 200, contentType: 'text/javascript; charset=utf-8', body: patched })),
   });
@@ -1188,7 +1200,8 @@ test('S) signing out while sign-in is still loading ends on the sign-in screen w
     await p.goto(`${origin}/index.html?demo=1`);
     await p.locator('#app').waitFor({ state: 'visible' });
     await p.click('#signoutBtn');
-    await p.waitForTimeout(2500);
+    await p.waitForFunction(() => window.__listDone === true); // the slow listing has answered (into a signed-out app)
+    await p.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))); // let its aftermath run
     assert.equal(await p.locator('#signin').isVisible(), true);
     assert.equal(await p.locator('#app').isHidden(), true);
     assert.equal(await p.locator('#signinError').isHidden(), true, `error text: ${await p.locator('#signinError').textContent()}`);
@@ -1196,18 +1209,6 @@ test('S) signing out while sign-in is still loading ends on the sign-in screen w
   } finally {
     await h.ctx.close();
   }
-});
-
-test('no console errors, and a report of any cut-off text', () => {
-  // Tile file names are cut with an ellipsis by design on small tiles. Tile labels (.tag) wrap, so they are not exempt.
-  const tileCaptions = overflowSeen.filter((o) => o.tag === 'span' && /^fname$/.test(String(o.cls).trim()));
-  const others = overflowSeen.filter((o) => !tileCaptions.includes(o));
-  if (tileCaptions.length) {
-    console.log(`Tile file-name ellipsis (by design, not failing): ${tileCaptions.length} cases, e.g. ${tileCaptions[0].text}`);
-  }
-  if (others.length) console.log('CUT-OFF TEXT:', JSON.stringify(others, null, 1));
-  assert.deepEqual(problems, [], 'page console errors / page errors');
-  assert.deepEqual(others, [], 'cut-off text on buttons, labels, inputs or other captions');
 });
 
 test('F) a batch where the only move is uncertain still shows it under Undo', { timeout: 60000 }, async () => {
@@ -1228,4 +1229,447 @@ test('F) a batch where the only move is uncertain still shows it under Undo', { 
   } finally {
     await h.ctx.close();
   }
+});
+
+/* ---------- round 4: undo edge cases, blocked storage, sign-out reset, preview focus, review edge cases, addresses, thumbnail retry ---------- */
+const PNG_1X1 = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
+const statusIs = (p, re) => p.waitForFunction((src) => new RegExp(src).test(document.querySelector('#status').textContent), re.source);
+const undoBtnIs = (p, text) => p.waitForFunction((t) => document.querySelector('#undoBtn').textContent === t, text);
+const noLoadNoise = (errs) => errs.filter((e) => !/^console: Failed to load resource/.test(e));
+
+// Label, review, move, close the review window.
+async function moveBatch(h, names) {
+  await h.label(names);
+  await h.review();
+  await h.apply();
+  await h.p.click('#rvCancel');
+  await h.p.locator('#review').waitFor({ state: 'hidden' });
+}
+
+test('U-a1) Undo leaves out a photo deleted since and still puts the other back, with an alert', { timeout: 60000 }, async () => {
+  const h = await fresh();
+  const p = h.p;
+  try {
+    await h.open();
+    await h.patrick();
+    const ids = await Promise.all(['IMG_4001.jpg', 'IMG_4002.jpg'].map(h.idOf));
+    await moveBatch(h, ['IMG_4001.jpg', 'IMG_4002.jpg']);
+    await wrapBe(p, 'moveFile', { id: ids[0], status: 404 });
+    await p.click('#undoBtn');
+    await statusIs(p, /^Undo finished/);
+    await undoBtnIs(p, 'Undo last batch');
+    assert.match(await p.locator('#status').textContent(), /Undo finished\. 1 photo is back\. 1 photo was deleted since, or this Google account cannot open it any more, so it was left out of Undo: Jachowicz_MainHouse_Kitchen_0\d\.jpg\./);
+    assert.ok(h.dialogs.some((m) => /^Undo finished/.test(m)), 'an alert was shown');
+    assert.equal(await p.locator('#undoBtn').isDisabled(), true);
+    assert.deepEqual(await h.where(ids[1]), { name: 'IMG_4002.jpg', dir: PATRICK });
+    reportIf(h.errs);
+  } finally {
+    await h.ctx.close();
+  }
+});
+
+test('U-a2) Undo with a server error keeps the batch for another try', { timeout: 60000 }, async () => {
+  const h = await fresh();
+  const p = h.p;
+  try {
+    await h.open();
+    await h.patrick();
+    const ids = await Promise.all(['IMG_4001.jpg', 'IMG_4002.jpg'].map(h.idOf));
+    await moveBatch(h, ['IMG_4001.jpg', 'IMG_4002.jpg']);
+    await wrapBe(p, 'moveFile', { id: ids[0], status: 500, message: 'Backend Error' });
+    await p.click('#undoBtn');
+    await statusIs(p, /^Undo finished/);
+    await undoBtnIs(p, 'Undo last batch (1)');
+    assert.match(await p.locator('#status').textContent(), /could not be moved back/);
+    assert.equal(await p.locator('#undoBtn').isEnabled(), true);
+    assert.deepEqual(await h.where(ids[1]), { name: 'IMG_4002.jpg', dir: PATRICK });
+    assert.equal((await h.where(ids[0])).dir, KITCHEN);
+    reportIf(h.errs);
+  } finally {
+    await h.ctx.close();
+  }
+});
+
+test('U-a3) an uncertain move whose folder lookup says "gone" is left out of Undo, not "not where"', { timeout: 60000 }, async () => {
+  const h = await fresh();
+  const p = h.p;
+  try {
+    await h.open();
+    await h.patrick();
+    const id = await h.idOf('IMG_4001.jpg');
+    await h.label(['IMG_4001.jpg']);
+    await h.review();
+    await wrapBe(p, 'moveFile', { id, move: true });
+    await p.click('#rvApply');
+    await p.waitForFunction(() => /may have moved after all/.test(document.querySelector('#rvProgress').textContent));
+    await unwrapBe(p, 'moveFile');
+    await p.click('#rvCancel');
+    await p.locator('#review').waitFor({ state: 'hidden' });
+    await undoBtnIs(p, 'Undo last batch (1)');
+    await wrapBe(p, 'folderInfo', { id, status: 404 });
+    await p.click('#undoBtn');
+    await statusIs(p, /^Undo finished/);
+    await undoBtnIs(p, 'Undo last batch');
+    const text = await p.locator('#status').textContent();
+    assert.match(text, /left out of Undo/);
+    assert.doesNotMatch(text, /not where this batch would have put/);
+    reportIf(h.errs);
+  } finally {
+    await h.ctx.close();
+  }
+});
+
+test('U-b) a batch another tab saved while Undo ran is kept', { timeout: 60000 }, async () => {
+  const h = await fresh();
+  const p = h.p;
+  try {
+    await h.open();
+    await h.patrick();
+    await moveBatch(h, ['IMG_4001.jpg', 'IMG_4002.jpg']);
+    await wrapBe(p, 'moveFile', { delay: 800 });
+    await p.click('#undoBtn');
+    await p.waitForFunction(() => document.querySelector('#undoBtn').disabled); // Undo is running
+    await p.evaluate(() => {
+      const log = JSON.parse(localStorage.getItem('sdh-sorter-log') || '[]');
+      log.unshift({ time: '2099-01-01T00:00:00.000Z', user: 'x@y', moves: [{ id: 'zz', from: 'a', to: 'b', oldName: 'o.jpg', newName: 'n.jpg' }] });
+      localStorage.setItem('sdh-sorter-log', JSON.stringify(log));
+    });
+    await statusIs(p, /^Undo finished/);
+    await undoBtnIs(p, 'Undo last batch (1)');
+    const stored = await p.evaluate(() => JSON.parse(localStorage.getItem('sdh-sorter-log')));
+    assert.equal(stored.length, 1);
+    assert.equal(stored[0].time, '2099-01-01T00:00:00.000Z');
+    reportIf(h.errs);
+  } finally {
+    await h.ctx.close();
+  }
+});
+
+test('X) when the browser will not save the Undo record: say so, keep Undo for this page, warn before leaving', { timeout: 90000 }, async () => {
+  const blocked = await fresh({
+    setup: (p) => p.addInitScript(() => {
+      const orig = Storage.prototype.setItem;
+      Storage.prototype.setItem = function setItem(k, v) {
+        if (this === window.localStorage && k === 'sdh-sorter-log') throw new DOMException('The quota has been exceeded.', 'QuotaExceededError');
+        return orig.call(this, k, v);
+      };
+    }),
+  });
+  const leaving = (p) => p.evaluate(() => { const e = new Event('beforeunload', { cancelable: true }); window.dispatchEvent(e); return e.defaultPrevented; });
+  try {
+    await blocked.open();
+    await blocked.patrick();
+    await blocked.label(['IMG_4001.jpg', 'IMG_4002.jpg']);
+    await blocked.review();
+    await blocked.apply();
+    const prog = (await blocked.p.locator('#rvProgress').innerText()).trim();
+    assert.ok(prog.endsWith('This browser would not save the Undo record, so Undo only works until this page is closed or reloaded.'), prog);
+    assert.equal(await blocked.p.locator('#undoBtn').innerText(), 'Undo last batch (2)');
+    assert.equal(await blocked.p.evaluate(() => window.__sorter.state.staged.size), 0);
+    assert.equal(await leaving(blocked.p), true, 'leaving the page is warned about while Undo lives only in memory');
+    reportIf(blocked.errs);
+  } finally {
+    await blocked.ctx.close();
+  }
+  const normal = await fresh();
+  try {
+    await normal.open();
+    await normal.patrick();
+    await moveBatch(normal, ['IMG_4001.jpg']);
+    assert.equal(await leaving(normal.p), false, 'no warning when nothing is staged or busy and the record was saved');
+    reportIf(normal.errs);
+  } finally {
+    await normal.ctx.close();
+  }
+});
+
+test('O) sign out resets the panel to its start, and closes an open preview', { timeout: 90000 }, async () => {
+  const h = await fresh();
+  const p = h.p;
+  try {
+    await h.open();
+    await h.patrick();
+    await h.tile('IMG_4001.jpg').click();
+    await p.selectOption('#clientSel', '__new');
+    await p.fill('#newName', 'Zed');
+    await p.selectOption('#clientSel', { label: JACH });
+    await p.click('[data-type="Cottage"]');
+    await p.click('[data-mode="construction"]');
+    await p.selectOption('#conSel', { label: 'CONLEY PROJECT' });
+    const before = await p.evaluate(() => ({ ...window.__sorter.state }));
+    assert.ok(before.clientId && before.conId && before.mode === 'construction', 'the panel was changed before sign out');
+    await p.click('#signoutBtn');
+    await p.locator('#signin').waitFor({ state: 'visible' });
+    await p.click('#signinBtn');
+    await p.locator('#app').waitFor({ state: 'visible' });
+    await p.locator('#grid .pickgrid, #grid .photo').first().waitFor();
+    assert.equal(await p.locator('#clientSel').inputValue(), '');
+    assert.equal(await p.locator('[data-mode="finished"]').getAttribute('aria-pressed'), 'true');
+    assert.equal(await p.locator('[data-type="Main House"]').getAttribute('aria-pressed'), 'true');
+    const after = await p.evaluate(() => ({ mode: window.__sorter.state.mode, clientId: window.__sorter.state.clientId, conId: window.__sorter.state.conId, newName: window.__sorter.state.newName }));
+    assert.deepEqual(after, { mode: 'finished', clientId: '', conId: '', newName: '' });
+    // sign out while a preview is open (clicked through the page, since a modal blocks real clicks)
+    if (!(await p.locator('#grid .zoom').count())) await h.patrick();
+    await p.locator('#grid .zoom').first().click();
+    await p.locator('#preview').waitFor({ state: 'visible' });
+    await p.evaluate(() => document.querySelector('#signoutBtn').click());
+    await p.locator('#signin').waitFor({ state: 'visible' });
+    assert.equal(await p.locator('#preview').evaluate((d) => d.open), false, 'the preview is closed after sign out');
+    reportIf(h.errs);
+  } finally {
+    await h.ctx.close();
+  }
+});
+
+test('P-h) focus stays inside the preview at both ends, and the arrows keep working', { timeout: 60000 }, async () => {
+  const h = await fresh();
+  const p = h.p;
+  try {
+    await h.open();
+    await h.patrick();
+    const lastButOne = await p.evaluate(() => window.__sorter.state.files ? window.__sorter.state.files[window.__sorter.state.files.length - 2].id : null);
+    assert.ok(lastButOne);
+    await p.locator(`[data-zoom="${lastButOne}"]`).click();
+    await p.locator('#preview').waitFor({ state: 'visible' });
+    await p.click('#pvNext');
+    await p.waitForFunction(() => document.querySelector('#pvPos').textContent === '19 of 19');
+    const inside = () => p.evaluate(() => ({ id: document.activeElement?.id, inDialog: document.querySelector('#preview').contains(document.activeElement) }));
+    assert.deepEqual(await inside(), { id: 'pvPrev', inDialog: true });
+    await p.keyboard.press('ArrowLeft');
+    await p.waitForFunction(() => document.querySelector('#pvPos').textContent === '18 of 19');
+    await p.locator('#preview').evaluate((d) => d.close());
+    await p.locator(`[data-zoom="${await h.idOf('IMG_4002.jpg')}"]`).click();
+    await p.locator('#preview').waitFor({ state: 'visible' });
+    await p.click('#pvPrev');
+    await p.waitForFunction(() => document.querySelector('#pvPos').textContent === '1 of 19');
+    assert.deepEqual(await inside(), { id: 'pvNext', inDialog: true });
+    reportIf(h.errs);
+  } finally {
+    await h.ctx.close();
+  }
+});
+
+test('P-i) the previous photo is hidden while the next one loads', { timeout: 60000 }, async () => {
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const h = await fresh({
+    setup: (p) => p.route('**/slow-thumb.png', async (r) => { await gate; await r.fulfill({ status: 200, contentType: 'image/png', body: PNG_1X1 }); }),
+  });
+  const p = h.p;
+  try {
+    await h.open();
+    const id = await h.idOf('IMG_4002.jpg');
+    await p.evaluate((i) => { window.__sorter.state.be.nodes.get(i).thumb = '/slow-thumb.png'; }, id);
+    await h.patrick();
+    await zoomOf(h, 'IMG_4001.jpg').click();
+    await p.locator('#preview').waitFor({ state: 'visible' });
+    await p.waitForFunction(() => { const i = document.querySelector('#pvImg'); return i.complete && i.naturalWidth > 0 && !i.classList.contains('loading'); });
+    await p.keyboard.press('ArrowRight');
+    await p.waitForFunction(() => document.querySelector('#pvName').textContent === 'IMG_4002.jpg');
+    const held = await p.evaluate(() => { const i = document.querySelector('#pvImg'); return { loading: i.classList.contains('loading'), vis: getComputedStyle(i).visibility }; });
+    assert.deepEqual(held, { loading: true, vis: 'hidden' });
+    release();
+    await p.waitForFunction(() => { const i = document.querySelector('#pvImg'); return !i.classList.contains('loading') && i.naturalWidth > 0; });
+    assert.equal(await p.evaluate(() => getComputedStyle(document.querySelector('#pvImg')).visibility), 'visible');
+    reportIf(noLoadNoise(h.errs));
+  } finally {
+    release();
+    await h.ctx.close();
+  }
+});
+
+test('F2) the Undo question says "up to" only when a move was uncertain', { timeout: 90000 }, async () => {
+  const u = await fresh();
+  try {
+    await u.open();
+    await u.patrick();
+    const ids = await Promise.all(['IMG_4001.jpg', 'IMG_4002.jpg'].map(u.idOf));
+    await u.label(['IMG_4001.jpg', 'IMG_4002.jpg']);
+    await u.review();
+    await wrapBe(u.p, 'moveFile', { id: ids[0], move: true });
+    await u.p.click('#rvApply');
+    await u.p.waitForFunction(() => /moved\./.test(document.querySelector('#rvProgress').textContent) && !/Moving/.test(document.querySelector('#rvProgress').textContent));
+    await unwrapBe(u.p, 'moveFile');
+    await u.p.click('#rvCancel');
+    await u.p.locator('#review').waitFor({ state: 'hidden' });
+    await u.p.click('#undoBtn');
+    await statusIs(u.p, /^Undo finished/);
+    assert.ok(u.dialogs.some((m) => /^Put up to 2 photos back/.test(m)), `confirm texts: ${u.dialogs.join(' | ')}`);
+    reportIf(u.errs);
+  } finally {
+    await u.ctx.close();
+  }
+  const n = await fresh();
+  try {
+    await n.open();
+    await n.patrick();
+    await moveBatch(n, ['IMG_4001.jpg', 'IMG_4002.jpg']);
+    await n.p.click('#undoBtn');
+    await statusIs(n.p, /^Undo finished/);
+    const ask = n.dialogs.find((m) => /^Put /.test(m));
+    assert.match(ask, /^Put 2 photos back/);
+    assert.doesNotMatch(ask, /up to/);
+    reportIf(n.errs);
+  } finally {
+    await n.ctx.close();
+  }
+});
+
+test('R1) when every labeled photo is gone, Review says nothing is left and drops the labels', { timeout: 60000 }, async () => {
+  const h = await fresh();
+  const p = h.p;
+  try {
+    await h.open();
+    await h.patrick();
+    const ids = await Promise.all(['IMG_4001.jpg', 'IMG_4002.jpg'].map(h.idOf));
+    await h.label(['IMG_4001.jpg', 'IMG_4002.jpg']);
+    const unfinishedId = await h.folderId('Unfinished Projects');
+    await p.evaluate(([list, to]) => { list.forEach((id) => { window.__sorter.state.be.nodes.get(id).parent = to; }); }, [ids, unfinishedId]);
+    await p.click('#reviewBtn');
+    await p.waitForFunction(() => document.querySelector('#rvSummary').textContent === 'Nothing left to move.');
+    assert.equal(await p.locator('#rvApply').isHidden(), true);
+    assert.match(await p.locator('#rvProgress').innerText(), /no longer in their folder/);
+    assert.equal(await p.locator('#stagedBar').isHidden(), true);
+    assert.deepEqual(await h.labelKeys(), []);
+    reportIf(h.errs);
+  } finally {
+    await h.ctx.close();
+  }
+});
+
+test('R2) a server error while checking the labeled photos moves nothing and keeps the labels', { timeout: 60000 }, async () => {
+  const h = await fresh();
+  const p = h.p;
+  try {
+    await h.open();
+    await h.patrick();
+    const patrickId = await h.folderId('Patrick (Photos to Sort)');
+    const ids = await Promise.all(['IMG_4001.jpg', 'IMG_4002.jpg'].map(h.idOf));
+    await h.label(['IMG_4001.jpg', 'IMG_4002.jpg']);
+    await wrapBe(p, 'listFolder', { id: patrickId, status: 500, message: 'Backend Error' });
+    await p.click('#reviewBtn');
+    await p.waitForFunction(() => /Backend Error/.test(document.querySelector('#rvProgress').textContent));
+    assert.match(await p.locator('#rvProgress').getAttribute('class'), /\bbad\b/);
+    assert.equal(await p.locator('#rvApply').isHidden(), true);
+    for (const id of ids) assert.equal((await h.where(id)).dir, PATRICK);
+    assert.equal(await p.locator('#stagedBar').isVisible(), true);
+    reportIf(h.errs);
+  } finally {
+    await h.ctx.close();
+  }
+});
+
+test('A1) a hand-typed address (#f=ID) opens that folder', { timeout: 60000 }, async () => {
+  const h = await fresh();
+  const p = h.p;
+  try {
+    await h.open();
+    const patrickId = await h.folderId('Patrick (Photos to Sort)');
+    await p.evaluate((id) => { location.hash = `#f=${id}`; }, patrickId);
+    await p.waitForFunction(() => document.querySelectorAll('#grid .photo').length === 19);
+    assert.equal((await p.locator('#crumbs button[aria-current="page"]').innerText()).trim(), 'Patrick (Photos to Sort)');
+    reportIf(h.errs);
+  } finally {
+    await h.ctx.close();
+  }
+});
+
+test('A2) a folder lookup that fails for another reason is not called "gone"', { timeout: 60000 }, async () => {
+  const probe = await fresh();
+  let patrickId;
+  try {
+    await probe.open();
+    patrickId = await probe.folderId('Patrick (Photos to Sort)');
+  } finally {
+    await probe.ctx.close();
+  }
+  assert.ok(patrickId);
+  const mockSrc = fs.readFileSync(path.join(ROOT, 'mock.js'), 'utf8');
+  const needle = 'async folderInfo(id) {';
+  assert.ok(mockSrc.includes(needle));
+  const patched = mockSrc.replace(needle, `${needle} if (id === ${JSON.stringify(patrickId)}) throw new Error('Google Drive did not answer.');`);
+  const h = await fresh({
+    setup: (p) => p.route(/\/mock\.js$/, (r) => r.fulfill({ status: 200, contentType: 'text/javascript; charset=utf-8', body: patched })),
+  });
+  try {
+    await h.p.goto(`${origin}/index.html?demo=1#f=${patrickId}`);
+    await h.p.locator('#signinError').waitFor({ state: 'visible' });
+    assert.match(await h.p.locator('#signinError').innerText(), /did not answer/);
+    assert.equal(await h.p.locator('#notice').isHidden(), true, 'no "could not be opened" notice');
+    reportIf(h.errs);
+  } finally {
+    await h.ctx.close();
+  }
+});
+
+test('T) a thumbnail that fails once is tried again and then shows its picture', { timeout: 60000 }, async () => {
+  let hits = 0;
+  const h = await fresh({
+    setup: (p) => p.route('**/flaky-thumb.png', (r) => {
+      hits += 1;
+      return hits === 1 ? r.fulfill({ status: 500, body: 'no' }) : r.fulfill({ status: 200, contentType: 'image/png', body: PNG_1X1 });
+    }),
+  });
+  const p = h.p;
+  try {
+    await h.open();
+    const id = await h.idOf('IMG_4003.jpg');
+    await p.evaluate((i) => { window.__sorter.state.be.nodes.get(i).thumb = '/flaky-thumb.png'; }, id);
+    await h.patrick();
+    await p.waitForFunction(() => {
+      const t = [...document.querySelectorAll('#grid .photo')].find((el) => el.querySelector('.fname')?.textContent === 'IMG_4003.jpg');
+      const i = t?.querySelector('img');
+      return i && i.complete && i.naturalWidth > 0;
+    }, null, { timeout: 10000 });
+    assert.equal(hits, 2);
+    assert.equal(await h.tile('IMG_4003.jpg').locator('.nothumb').count(), 0);
+    assert.doesNotMatch(await p.locator('#folderCount').innerText(), /could not load/);
+    reportIf(noLoadNoise(h.errs));
+  } finally {
+    await h.ctx.close();
+  }
+});
+
+// Keep this one last, so every test that uses the shared page has run before it looks at what that page logged.
+test('sign-in renewal is asked for while the click still allows a Google window, on folder clicks, Move these photos, Move and Undo', { timeout: 60000 }, async () => {
+  const h = await fresh();
+  const p = h.p;
+  try {
+    await h.open();
+    // The demo has no ready(); add one that records the event being handled when it runs. window.event is the click
+    // while its handler (and the promise steps right after it) run, and is gone once the code has waited on Drive or a
+    // timer, which is when a browser may stop counting it as the click and block Google's sign-in window.
+    await p.evaluate(() => {
+      window.__readyCalls = [];
+      window.__sorter.state.be.ready = () => { window.__readyCalls.push(window.event?.type || null); return Promise.resolve(); };
+    });
+    await h.patrick();
+    await p.waitForFunction(() => window.__readyCalls.length >= 1);
+    assert.deepEqual(await p.evaluate(() => window.__readyCalls), ['click'], 'folder click');
+    await h.label(['IMG_4001.jpg']);
+    await p.click('#reviewBtn');
+    await p.locator('#rvApply').waitFor({ state: 'visible' });
+    await p.click('#rvApply');
+    await p.waitForFunction(() => /^Done\./.test(document.querySelector('#rvProgress').textContent));
+    assert.deepEqual(await p.evaluate(() => window.__readyCalls), ['click', 'click', 'click'], 'folder click, Move these photos, Move');
+    await p.click('#rvCancel');
+    await p.click('#undoBtn');
+    await p.waitForFunction(() => document.querySelector('#status').textContent.startsWith('Undo finished'));
+    assert.deepEqual(await p.evaluate(() => window.__readyCalls), ['click', 'click', 'click', 'click'], 'and Undo');
+    reportIf(h.errs);
+  } finally {
+    await h.ctx.close();
+  }
+});
+
+test('no console errors, and a report of any cut-off text', () => {
+  // Tile file names are cut with an ellipsis by design on small tiles. Tile labels (.tag) wrap, so they are not exempt.
+  const tileCaptions = overflowSeen.filter((o) => o.tag === 'span' && /^fname$/.test(String(o.cls).trim()));
+  const others = overflowSeen.filter((o) => !tileCaptions.includes(o));
+  if (tileCaptions.length) {
+    console.log(`Tile file-name ellipsis (by design, not failing): ${tileCaptions.length} cases, e.g. ${tileCaptions[0].text}`);
+  }
+  if (others.length) console.log('CUT-OFF TEXT:', JSON.stringify(others, null, 1));
+  assert.deepEqual(problems, [], 'page console errors / page errors');
+  assert.deepEqual(others, [], 'cut-off text on buttons, labels, inputs or other captions');
 });
