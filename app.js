@@ -104,7 +104,7 @@ function plainError(e, what = 'this folder') {
 
 /* ---------- start up ---------- */
 async function boot() {
-  $('#signinBtn').addEventListener('click', onSignIn);
+  $('#signinBtn').addEventListener('click', () => { if ($('#signinBtn').getAttribute('aria-disabled') !== 'true') onSignIn(); });
   if (!demo && !config.CLIENT_ID) {
     $('#setupNote').hidden = false;
     $('#signinBtn').disabled = true;
@@ -120,10 +120,12 @@ async function boot() {
 let signSeq = 0; // bumps on every sign-in and sign-out, so a sign-in still loading steps aside after either
 
 // While a sign-in runs, the button says so and cannot start a second one (a second Google window would win the race).
+// aria-disabled, not disabled: a disabled button would drop keyboard focus to the top of the page.
 function signingIn(on) {
   const btn = $('#signinBtn');
-  btn.disabled = on;
+  btn.setAttribute('aria-disabled', String(on));
   btn.textContent = on ? 'Signing in…' : 'Sign in with Google';
+  $('#signinStatus').textContent = on ? 'Signing in…' : ''; // the status line in #app is hidden on this screen
 }
 
 async function onSignIn() {
@@ -909,7 +911,10 @@ async function undoLast() {
     const homeless = []; // the photo is there, but the folder it came from is gone or cannot be opened: same
     let back = 0;
     let notMoved = 0;
-    for (const m of b.moves) {
+    // A big batch takes a while to put back: show how far it is (every 10 photos, so a screen reader is not flooded).
+    $('#undoBtn').textContent = 'Undoing…';
+    for (const [i, m] of b.moves.entries()) {
+      if (i % 10 === 0) notice(`Putting photos back: ${i} of ${b.moves.length}…`);
       try {
         if (m.maybe) {
           // Logged when Drive's answer was lost: only move it back if it really is where the move would have put it.
@@ -951,7 +956,7 @@ async function undoLast() {
     if (homeless.length) {
       const k = homeless.length;
       const names = homeless.slice(0, 10).map((m) => m.newName).join(', ');
-      text += ` ${k} photo${k === 1 ? '' : 's'} could not go back because the folder ${k === 1 ? 'it' : 'they'} came from is gone, or this Google account cannot open it any more, so ${k === 1 ? 'it stays' : 'they stay'} where the batch put ${k === 1 ? 'it' : 'them'}: ${names}${k > 10 ? ` and ${k - 10} more` : ''}.`;
+      text += ` ${k} photo${k === 1 ? '' : 's'} could not go back because the folder ${k === 1 ? 'it' : 'they'} came from is gone, or this Google account may no longer move photos there, so ${k === 1 ? 'it stays' : 'they stay'} where the batch put ${k === 1 ? 'it' : 'them'}: ${names}${k > 10 ? ` and ${k - 10} more` : ''}.`;
     }
     if (lost.length) {
       const names = lost.slice(0, 10).map((m) => m.newName).join(', ');
@@ -969,11 +974,16 @@ async function undoLast() {
 
 /* ---------- preview: one photo bigger, to tell the rooms apart ---------- */
 let pvIndex = -1;
-const pvFailed = new Set(); // big-picture addresses that would not load (until the page is reloaded)
+const pvFailed = new Set(); // big-picture addresses that would not load, while this preview stays open
 
 function openPreview(id) {
   pvIndex = state.files.findIndex((f) => f.id === id);
   if (pvIndex < 0) return;
+  // Pictures that failed during an earlier look get another try now (the connection may be back).
+  if (pvFailed.size) {
+    pvFailed.clear();
+    $('#pvImg').removeAttribute('src');
+  }
   showPreview();
   if (!$('#preview').open) $('#preview').showModal();
 }

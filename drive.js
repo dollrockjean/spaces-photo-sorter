@@ -19,12 +19,17 @@ export function loadGis(timeoutMs = GIS_TIMEOUT_MS) {
     const fail = (msg) => {
       clearTimeout(timer);
       gisLoading = null;
+      s.remove?.(); // the next try adds a fresh script
       reject(new Error(msg));
     };
     const timer = setTimeout(() => fail('Google sign-in did not load. Check the internet connection, then click Sign in again.'), timeoutMs);
     s.src = 'https://accounts.google.com/gsi/client';
     s.async = true;
-    s.onload = () => { clearTimeout(timer); resolve(); };
+    s.onload = () => {
+      // Something answered, but it may not be Google's script (an ad blocker or a Wi-Fi login page).
+      if (window.google?.accounts?.oauth2) { clearTimeout(timer); resolve(); }
+      else fail('Google sign-in was blocked (an ad blocker or the network may be stopping it). Allow accounts.google.com, then click Sign in again.');
+    };
     s.onerror = () => fail('Could not load Google sign-in. Check the internet connection, then click Sign in again.');
     document.head.appendChild(s);
   });

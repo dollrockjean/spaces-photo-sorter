@@ -907,8 +907,8 @@ test('H) Sign out is off while a move runs', { timeout: 60000 }, async () => {
     await h.review();
     await wrapBe(p, 'moveFile', { delay: 800 });
     await p.click('#rvApply');
-    await p.waitForFunction(() => /Moving/.test(document.querySelector('#rvProgress').textContent));
-    assert.equal(await p.locator('#signoutBtn').isDisabled(), true);
+    // Checked in one look, so a move that finishes fast on a busy machine cannot slip between two checks.
+    await p.waitForFunction(() => /Moving/.test(document.querySelector('#rvProgress').textContent) && document.querySelector('#signoutBtn').disabled, null, { timeout: 5000 });
     await p.waitForFunction(() => /^Done\./.test(document.querySelector('#rvProgress').textContent));
     await p.waitForFunction(() => !document.querySelector('#signoutBtn').disabled);
     assert.equal(await p.locator('#signoutBtn').isEnabled(), true);
@@ -2082,7 +2082,7 @@ test('E11) Undo when the folder the photos came from is gone: they stay, are nam
     await statusIs(p, /^Undo finished/);
     await undoBtnIs(p, 'Undo last batch');
     const text = await p.locator('#notice').innerText();
-    assert.match(text, /2 photos could not go back because the folder they came from is gone, or this Google account cannot open it any more, so they stay where the batch put them: Jachowicz_MainHouse_Kitchen_03\.jpg, Jachowicz_MainHouse_Kitchen_04\.jpg\./);
+    assert.match(text, /2 photos could not go back because the folder they came from is gone, or this Google account may no longer move photos there, so they stay where the batch put them: Jachowicz_MainHouse_Kitchen_03\.jpg, Jachowicz_MainHouse_Kitchen_04\.jpg\./);
     assert.doesNotMatch(text, /deleted since/);
     assert.ok(h.dialogs.some((m) => /could not go back because the folder/.test(m)), 'an alert was shown');
     assert.equal((await h.where(ids[0])).dir, KITCHEN);
@@ -2144,18 +2144,30 @@ test('E13) a normal Undo shows its result above the photos, where people can see
 });
 
 test('E14a) the Sign in button says Signing in and is off while it works, and is back after Sign out', { timeout: 60000 }, async () => {
-  const h = await fresh();
+  // A slower demo sign-in (400 ms), so the button can be checked a few frames into it.
+  const mockSrc = fs.readFileSync(path.join(ROOT, 'mock.js'), 'utf8');
+  const needle = 'async signIn() { await delay();';
+  assert.ok(mockSrc.includes(needle));
+  const slow = mockSrc.replace(needle, 'async signIn() { await delay(400);');
+  const h = await fresh({
+    setup: (p) => p.route(/\/mock\.js$/, (r) => r.fulfill({ status: 200, contentType: 'text/javascript; charset=utf-8', body: slow })),
+  });
   const p = h.p;
   try {
     await h.open();
     await p.click('#signoutBtn');
     await p.locator('#signin').waitFor({ state: 'visible' });
-    const during = await p.evaluate(() => {
+    const during = await p.evaluate(async () => {
       const b = document.querySelector('#signinBtn');
+      b.focus();
       b.click();
-      return { disabled: b.disabled, text: b.textContent };
+      b.click(); // a second click while it works starts nothing
+      // A browser moves focus off a disabled button at its next frame, so look after two frames.
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      return { off: b.getAttribute('aria-disabled'), text: b.textContent, focused: document.activeElement === b, said: document.querySelector('#signinStatus').textContent };
     });
-    assert.deepEqual(during, { disabled: true, text: 'Signing in…' });
+    // aria-disabled keeps keyboard focus on the button (a disabled one would drop it), and the screen says what is happening
+    assert.deepEqual(during, { off: 'true', text: 'Signing in…', focused: true, said: 'Signing in…' });
     await p.locator('#app').waitFor({ state: 'visible' });
     await p.locator('#grid .pickgrid, #grid .photo').first().waitFor();
     await p.click('#signoutBtn');
@@ -2194,7 +2206,7 @@ test('E14b) a sign-in that fails shows its error and gives the button back', { t
   }
 });
 
-test('E15) a preview picture that failed stays a message after Select, and when stepping away and back', { timeout: 60000 }, async () => {
+test('E15) a preview picture that failed stays a message after Select and when stepping away and back, and is tried again on the next open', { timeout: 60000 }, async () => {
   const h = await fresh();
   const p = h.p;
   try {
@@ -2217,7 +2229,37 @@ test('E15) a preview picture that failed stays a message after Select, and when 
     await p.waitForFunction(() => document.querySelector('#pvName').textContent === 'IMG_4005.jpg');
     assert.equal(await p.locator('#pvNone').isVisible(), true, 'still the message after stepping back');
     assert.equal(await p.locator('#pvImg').isHidden(), true, 'no broken image after stepping back');
+    // The connection is back: opening the preview again tries the picture again and shows it.
+    await p.route('**/no-such-big.png', (r) => r.fulfill({ status: 200, contentType: 'image/png', body: PNG_1X1 }));
+    await p.click('#pvClose');
+    await zoomOf(h, 'IMG_4005.jpg').click();
+    await p.waitForFunction(() => { const i = document.querySelector('#pvImg'); return !i.hidden && i.complete && i.naturalWidth > 0; });
+    assert.equal(await p.locator('#pvNone').isHidden(), true, 'the message is gone once the picture loads');
     reportIf(noLoadNoise(h.errs));
+  } finally {
+    await h.ctx.close();
+  }
+});
+
+test('U-p) a running Undo shows how far it is above the photos, and the Undo button says Undoing', { timeout: 60000 }, async () => {
+  const h = await fresh();
+  const p = h.p;
+  try {
+    await h.open();
+    await h.patrick();
+    await h.label(['IMG_4003.jpg', 'IMG_4004.jpg']);
+    await h.review();
+    await h.apply();
+    await p.click('#rvCancel');
+    await wrapBe(p, 'moveFile', { delay: 600 }); // slow moves, so the progress can be seen
+    await p.click('#undoBtn');
+    await p.waitForFunction(() => /^Putting photos back: 0 of 2…$/.test(document.querySelector('#notice').textContent));
+    assert.equal(await p.locator('#notice').isVisible(), true);
+    assert.equal(await p.locator('#undoBtn').innerText(), 'Undoing…');
+    await p.waitForFunction(() => document.querySelector('#notice').textContent.startsWith('Undo finished'));
+    assert.match(await p.locator('#notice').innerText(), /^Undo finished\. 2 photos are back\./);
+    assert.match(await p.locator('#undoBtn').innerText(), /^Undo last batch/);
+    reportIf(h.errs);
   } finally {
     await h.ctx.close();
   }

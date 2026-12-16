@@ -49,9 +49,24 @@ test('when Google is already there nothing is added', async () => {
   assert.equal(scripts.length, 0);
 });
 
+test('a script that loads but is not Google sign-in is not kept: plain words, and the next call loads again', async () => {
+  const scripts = fakeDom();
+  let removed = 0;
+  const p = loadGis();
+  scripts[0].remove = () => { removed += 1; };
+  scripts[0].onload(); // window.google never appeared
+  await assert.rejects(p, /Google sign-in was blocked/);
+  assert.equal(removed, 1);
+  const p2 = loadGis();
+  assert.equal(scripts.length, 2);
+  scripts[1].onerror();
+  await assert.rejects(p2, /Could not load Google sign-in/);
+});
+
 test('the script loading resolves the promise', async () => {
   const scripts = fakeDom();
   const p = loadGis();
+  window.google = { accounts: { oauth2: {} } }; // what Google's script defines
   scripts[0].onload();
   await p;
   assert.equal(scripts.length, 1);
