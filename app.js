@@ -773,6 +773,8 @@ async function applyPlan() {
   const failed = [];
   let folderError = null;
   let renumbered = 0;
+  let authStop = null; // the sign-in could not be renewed: every further move would fail the same way
+  let untried = 0;
   // The undo entry is saved after every move, so a closed tab never loses the record of moved photos.
   const stamp = { time: new Date().toISOString(), user: state.user.email };
   let entry = null;
@@ -803,7 +805,7 @@ async function applyPlan() {
       renumbered = await recheckNumbers(plan.items, dest);
       const queue = [...plan.items];
       const worker = async () => {
-        while (queue.length) {
+        while (queue.length && !authStop) {
           const it = queue.shift();
           const to = dest.get(destKey(it));
           let moved = false;
@@ -811,6 +813,13 @@ async function applyPlan() {
             await state.be.moveFile(it.id, it.from, to, it.newName);
             moved = true;
           } catch (e) {
+            if (e.auth) {
+              // Stop here: each remaining photo would ask Google again and fail. They stay labeled for later.
+              authStop = authStop || e.message;
+              untried += 1 + queue.length;
+              queue.length = 0;
+              continue;
+            }
             failed.push({ ...it, error: e.message, uncertain: !!e.uncertain });
             // The answer was lost and could not be checked: Drive may have made the move. Log it for Undo with a
             // flag, so Undo looks where the photo really is before moving it back.
@@ -851,12 +860,15 @@ async function applyPlan() {
     if (folderError && !done.length) {
       prog.className = 'rv-progress bad';
       text = `No photos were moved. ${folderError}. Your photos are still labeled, so you can try again.`;
-    } else if (failed.length || folderError) {
+    } else if (failed.length || folderError || authStop) {
       prog.className = 'rv-progress bad';
       const shown = failed.slice(0, 10).map((f) => `${f.oldName} (${f.error})`).join('; ');
       const more = failed.length > 10 ? ` and ${failed.length - 10} more` : '';
-      const lost = failed.length ? ` ${failed.length} did not move: ${shown}${more}.` : ` Some photos did not move: ${folderError}.`;
-      text = `${done.length} moved.${lost} Those photos are still labeled, so you can try again.`;
+      let lost = '';
+      if (failed.length) lost = ` ${failed.length} did not move: ${shown}${more}.`;
+      else if (folderError) lost = ` Some photos did not move: ${folderError}.`;
+      text = `${done.length} moved.${lost}${lost ? ' Those photos are still labeled, so you can try again.' : ''}`;
+      if (authStop) text += ` Moving stopped: ${authStop} The other ${untried} photo${untried === 1 ? ' was' : 's were'} not moved and ${untried === 1 ? 'is' : 'are'} still labeled (labels are kept through a reload).`;
       const unsure = failed.filter((f) => f.uncertain);
       if (unsure.length) {
         text += ` The connection dropped during ${unsure.length} of those, so ${unsure.length === 1 ? 'it' : 'they'} may have moved after all: check ${unsure.length === 1 ? 'its' : 'their'} new folder before trying again (Undo also covers ${unsure.length === 1 ? 'it' : 'them'}).`;
@@ -929,6 +941,11 @@ async function undoLast() {
         await state.be.moveFile(m.id, m.to, m.from, m.oldName);
         back += 1;
       } catch (e) {
+        if (e.auth) {
+          // The sign-in could not be renewed: keep this photo and the rest of the batch for the next Undo.
+          b.moves.slice(i).forEach((x) => failed.push({ move: x, error: e.message }));
+          break;
+        }
         if (isNoAccess(e)) (e.fileExists ? homeless : lost).push(m);
         else failed.push({ move: m, error: e.message });
       }

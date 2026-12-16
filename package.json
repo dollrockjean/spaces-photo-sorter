@@ -8,7 +8,8 @@
   "scripts": {
     "test": "node --test \"test/*.test.mjs\"",
     "test:e2e": "node --test --test-timeout=60000 test/e2e-demo.mjs",
-    "test:e2e:webkit": "node --test --test-timeout=60000 test/e2e-webkit.mjs"
+    "test:e2e:webkit": "node --test --test-timeout=60000 test/e2e-webkit.mjs",
+    "test:e2e:firefox": "node --test --test-timeout=60000 test/e2e-firefox.mjs"
   },
   "devDependencies": {
     "playwright-core": "^1.49.0"

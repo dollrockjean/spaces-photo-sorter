@@ -1,13 +1,14 @@
 // Headless end-to-end test of the demo mode (?demo=1). Uses the in-memory fake Drive only.
 // Run: npm run test:e2e   (needs Microsoft Edge installed; no browser download, no visible window)
 //      npm run test:e2e:webkit   (Safari's engine: Playwright's WebKit, the installed one if any; still headless)
+//      npm run test:e2e:firefox  (Playwright's Firefox, after "npx playwright-core install firefox"; headless)
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { chromium, webkit } from 'playwright-core';
+import { chromium, webkit, firefox } from 'playwright-core';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MIME = {
@@ -64,6 +65,7 @@ after(async () => {
 // E2E_BROWSER=webkit runs the same tests in Safari's engine. Playwright's own WebKit build is used; when the exact
 // build this Playwright version wants is not downloaded, the newest one already in the Playwright folder is used.
 async function launchBrowser() {
+  if (process.env.E2E_BROWSER === 'firefox') return firefox.launch({ headless: true });
   if (process.env.E2E_BROWSER !== 'webkit') {
     return chromium.launch({ channel: 'msedge', headless: true, args: ['--mute-audio', '--disable-gpu'] });
   }
@@ -405,7 +407,9 @@ const reportIf = (errs) => assert.deepEqual(errs, [], 'console / page errors on 
 
 // A fresh context + page with the same setup as the shared page, plus small helpers bound to that page.
 async function fresh({ viewport = { width: 1280, height: 800 }, extra = {}, setup } = {}) {
-  const ctx = await browser.newContext({ viewport, reducedMotion: 'reduce', ...extra });
+  // Firefox has no phone mode (isMobile); the touch screen and the size still apply.
+  const { isMobile, ...rest } = extra;
+  const ctx = await browser.newContext({ viewport, reducedMotion: 'reduce', ...(process.env.E2E_BROWSER === 'firefox' ? rest : extra) });
   const p = await ctx.newPage();
   const errs = [];
   p.on('console', (m) => { if (m.type() === 'error') errs.push(`console: ${m.text()}`); });
@@ -2357,6 +2361,65 @@ test('U-e) when Drive hides a photo\'s folder from this account, Undo still trie
     await p.waitForFunction(() => document.querySelector('#notice').textContent.startsWith('Undo finished'));
     assert.match(await p.locator('#notice').innerText(), /^Undo finished\. 1 photo is back\.$/);
     assert.deepEqual(await h.where(id), { name: 'IMG_4003.jpg', dir: PATRICK });
+    reportIf(h.errs);
+  } finally {
+    await h.ctx.close();
+  }
+});
+
+// A moveFile that works for the first `ok` calls, then fails the way drive.js does when the sign-in cannot be renewed.
+const signInRunsOutAfter = (p, ok) => p.evaluate((n) => {
+  const be = window.__sorter.state.be;
+  const o = be.moveFile.bind(be);
+  window.__moveCalls = 0;
+  be.moveFile = async (...a) => {
+    window.__moveCalls += 1;
+    if (window.__moveCalls > n) throw Object.assign(new Error('Your Google sign-in ran out. Reload the page and sign in again.'), { auth: true });
+    return o(...a);
+  };
+}, ok);
+
+test('M-a) when the sign-in cannot be renewed during Move, moving stops at once, says why, and the rest stay labeled', { timeout: 60000 }, async () => {
+  const h = await fresh();
+  const p = h.p;
+  try {
+    await h.open();
+    await h.patrick();
+    const names = ['IMG_4001.jpg', 'IMG_4002.jpg', 'IMG_4003.jpg', 'IMG_4004.jpg', 'IMG_4005.jpg', 'IMG_4006.jpg', 'IMG_4007.jpg', 'IMG_4008.jpg'];
+    await h.label(names);
+    await h.review();
+    await signInRunsOutAfter(p, 2);
+    await p.click('#rvApply');
+    await p.waitForFunction(() => /Moving stopped/.test(document.querySelector('#rvProgress').textContent));
+    const text = await p.locator('#rvProgress').innerText();
+    assert.match(text, /^2 moved\. Moving stopped: Your Google sign-in ran out\. Reload the page and sign in again\. The other 6 photos were not moved and are still labeled/);
+    assert.doesNotMatch(text, /did not move:/);
+    // At most one more try per parallel worker after the first refusal, not one per remaining photo.
+    assert.ok(await p.evaluate(() => window.__moveCalls) <= 5, 'stopped instead of trying every photo');
+    assert.equal(await p.evaluate(() => window.__sorter.state.staged.size), 6);
+    assert.equal(await p.locator('#undoBtn').innerText(), 'Undo last batch (2)');
+    reportIf(h.errs);
+  } finally {
+    await h.ctx.close();
+  }
+});
+
+test('M-b) when the sign-in cannot be renewed during Undo, Undo stops and keeps the rest of the batch for another try', { timeout: 60000 }, async () => {
+  const h = await fresh();
+  const p = h.p;
+  try {
+    await h.open();
+    await h.patrick();
+    await h.label(['IMG_4003.jpg', 'IMG_4004.jpg', 'IMG_4005.jpg']);
+    await h.review();
+    await h.apply();
+    await p.click('#rvCancel');
+    await signInRunsOutAfter(p, 1);
+    await p.click('#undoBtn');
+    await p.waitForFunction(() => document.querySelector('#notice').textContent.startsWith('Undo finished'));
+    assert.match(await p.locator('#notice').innerText(), /^Undo finished\. 2 photos could not be moved back: .*First error: Your Google sign-in ran out\. Reload the page and sign in again\. Press Undo to try those again\./);
+    assert.equal(await p.evaluate(() => window.__moveCalls), 2, 'no try after the sign-in was lost');
+    assert.equal(await p.locator('#undoBtn').innerText(), 'Undo last batch (2)');
     reportIf(h.errs);
   } finally {
     await h.ctx.close();

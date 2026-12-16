@@ -55,4 +55,5 @@ Sign out (top right) ends the session in this tab and takes back the page's Driv
 - Demo mode: open the page with `?demo=1`. Fake folders and photos, nothing touches Drive.
 - `npm test`: naming rules, the Drive connection (with a fake Drive), and the sign-in messages.
 - `npm run test:e2e`: the whole demo flow in a hidden Edge window (needs `npm install` once).
+- `npm run test:e2e:firefox`: the same in Firefox (hidden; needs `npx playwright-core install firefox` once).
 - `npm run test:e2e:webkit`: the same in WebKit, Safari's engine (hidden too; needs Playwright's WebKit, `npx playwright-core install webkit`, if none is on the computer).
