@@ -102,6 +102,7 @@ export function createDriveBackend({ fetchFn = (...a) => fetch(...a), sleep = (m
   let pending = null;
   let refreshing = null; // one shared refresh, so parallel moves never ask Google twice
   let gen = 0; // bumps on sign-in and sign-out, so a late answer from an old sign-in client is ignored
+  let renewFailed = null; // { token, err }: a renewal already failed for this token, so other calls stop at once
 
   function requestToken(prompt) {
     if (refreshing) return refreshing;
@@ -136,6 +137,7 @@ export function createDriveBackend({ fetchFn = (...a) => fetch(...a), sleep = (m
       const err = new Error(why ? `Your Google sign-in needs renewing. ${why}` : 'Your Google sign-in ran out. Reload the page and sign in again.');
       err.auth = true; // callers must not try more Drive calls with this sign-in
       err.cause = e;
+      renewFailed = { token, err };
       throw err;
     }
   }
@@ -158,6 +160,9 @@ export function createDriveBackend({ fetchFn = (...a) => fetch(...a), sleep = (m
         throw new Error(e?.name === 'TimeoutError' ? 'Google Drive did not answer. Check the internet connection and try again.' : 'Could not reach Google Drive. Check the internet connection and try again.');
       }
       if (res.status === 401 && !renewed) {
+        // A renewal that already failed for this sign-in is not asked again by every call still running (each would
+        // open another Google window); a click asks again through ready().
+        if (token === used && renewFailed?.token === used) throw renewFailed.err;
         if (token === used) await renew(); // else another request already renewed it
         return api(path, { once, ...opts }, true);
       }

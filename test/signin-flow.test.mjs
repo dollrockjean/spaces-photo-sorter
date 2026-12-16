@@ -87,6 +87,17 @@ test('a renewal where the Drive box was unticked says to tick it, not to reload'
   await assert.rejects(be.listFolder('a'), (e) => e.auth === true && /needs renewing\. Google sign-in did not give the photo sorter access to Drive\. Try again and tick the box/.test(e.message));
 });
 
+test('after a renewal fails, other Drive calls with the same sign-in stop at once instead of asking Google again', async () => {
+  const g = fakeGoogle((cfg, n) => (n === 1 ? cfg.callback({ access_token: 'tok1', expires_in: 3600 }) : cfg.error_callback({ type: 'popup_failed_to_open' })));
+  const { be } = backend((url) => (url.includes('/about') ? reply(200, { user: { emailAddress: 'a@b.c' } }) : reply(401, { error: { message: 'expired' } })));
+  await be.signIn();
+  await assert.rejects(be.listFolder('a'), /needs renewing/);
+  const asked = g.requests.length;
+  await assert.rejects(be.listFolder('b'), (e) => e.auth === true && /needs renewing\. Google blocked its sign-in window/.test(e.message));
+  await assert.rejects(be.moveFile('f', 'FROM', 'TO', 'New_01.jpg'), /needs renewing/);
+  assert.equal(g.requests.length, asked, 'Google was not asked again');
+});
+
 test('a move whose sign-in ran out is not checked with a second Drive call', async () => {
   fakeGoogle((cfg, n) => (n === 1 ? cfg.callback({ access_token: 'tok1', expires_in: 3600 }) : cfg.error_callback({ type: 'popup_closed' })));
   const { be, calls } = backend((url) => (url.includes('/about') ? reply(200, { user: { emailAddress: 'a@b.c' } }) : reply(401, { error: { message: 'expired' } })));
