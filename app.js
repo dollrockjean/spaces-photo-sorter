@@ -2,7 +2,7 @@ import { config } from './config.js';
 import {
   GROUPS, PROJECT_TYPES, clientFolderName, extOf, prefixFor, buildName, nextNumber, renumberIfTaken, typeToken, clientToken,
 } from './names.js';
-import { isNoAccess, isMissingScope, NO_DRIVE_BOX } from './drive.js';
+import { isNoAccess, isMissingScope, NO_DRIVE_BOX, preloadSignIn } from './drive.js';
 
 const params = new URLSearchParams(location.search);
 const demo = params.has('demo');
@@ -24,6 +24,7 @@ const state = {
   selected: new Set(),
   anchor: null,
   staged: new Map(), // file id -> { file, a }
+  hideLabeled: false, // "Hide labeled": labeled photos leave the grid so only the ones left to sort show
   mode: 'finished',
   clientId: '',
   newName: '',
@@ -107,6 +108,8 @@ async function boot() {
   if (!demo && !config.CLIENT_ID) {
     $('#setupNote').hidden = false;
     $('#signinBtn').disabled = true;
+  } else if (!demo) {
+    preloadSignIn();
   }
   if (demo) {
     $('#demoBanner').hidden = false;
@@ -116,9 +119,17 @@ async function boot() {
 
 let signSeq = 0; // bumps on every sign-in and sign-out, so a sign-in still loading steps aside after either
 
+// While a sign-in runs, the button says so and cannot start a second one (a second Google window would win the race).
+function signingIn(on) {
+  const btn = $('#signinBtn');
+  btn.disabled = on;
+  btn.textContent = on ? 'Signing in…' : 'Sign in with Google';
+}
+
 async function onSignIn() {
   const mine = ++signSeq;
   const stale = () => mine !== signSeq;
+  signingIn(true);
   $('#signinError').hidden = true;
   state.staged = new Map();
   state.selected.clear();
@@ -157,6 +168,8 @@ async function onSignIn() {
     const el = $('#signinError');
     el.textContent = e.message;
     el.hidden = false;
+  } finally {
+    if (!stale()) signingIn(false);
   }
 }
 
@@ -169,6 +182,7 @@ function onSignOut() {
   try { state.be?.signOut?.(); } catch { /* already signed out at Google's end */ }
   loadSeq += 1; // a folder still loading must not draw into the next session
   signSeq += 1; // nor a sign-in still loading
+  signingIn(false);
   state.be = null;
   state.user = null;
   state.cwd = [];
@@ -178,7 +192,7 @@ function onSignOut() {
   state.selected.clear();
   state.anchor = null;
   // The next person starts with a clean panel: the last client, type and project may not even exist for them.
-  Object.assign(state, { mode: 'finished', clientId: '', newName: '', newAddr: '', type: PROJECT_TYPES[0], otherType: '', conId: '', conNew: '', hoverCat: null });
+  Object.assign(state, { mode: 'finished', clientId: '', newName: '', newAddr: '', type: PROJECT_TYPES[0], otherType: '', conId: '', conNew: '', hoverCat: null, hideLabeled: false });
   cards = new Map();
   if ($('#review').open) $('#review').close();
   if ($('#preview').open) $('#preview').close();
@@ -227,7 +241,7 @@ async function loadLists() {
 async function pathTo(id) {
   const chain = [];
   let cur = id;
-  for (let i = 0; i < 8 && cur; i += 1) {
+  for (let i = 0; i < 30 && cur; i += 1) { // deep enough for any real folder; stops a loop of bad parents
     const info = await state.be.folderInfo(cur);
     chain.unshift({ id: info.id, name: info.name });
     if (info.id === config.ROOT_FOLDER_ID) break;
@@ -357,7 +371,12 @@ function updateCard(id) {
   tag.hidden = !s;
   tag.textContent = s ? labelOf(s.a) : '';
   tag.title = tag.textContent;
+  el.parentElement.hidden = !shownHere(id);
 }
+
+// False for a photo "Hide labeled" keeps out of sight. Selecting, Select all and the preview skip those, so a photo
+// nobody can see is never relabeled by accident.
+const shownHere = (id) => !(state.hideLabeled && state.staged.has(id));
 
 function refreshSelection() {
   cards.forEach((_, id) => updateCard(id));
@@ -539,7 +558,13 @@ function syncAll() {
   const sel = state.selected.size;
   const hid = state.others.length;
   const bad = thumbFails ? `. ${thumbFails} preview${thumbFails === 1 ? '' : 's'} could not load (reload the page to try again)` : '';
-  $('#folderCount').textContent = `${state.files.length} photo${state.files.length === 1 ? '' : 's'} here${sel ? `, ${sel} selected` : ''}${hid ? `. ${hid} other file${hid === 1 ? '' : 's'} not shown` : ''}${bad}`;
+  const labeledHere = state.files.filter((f) => state.staged.has(f.id)).length;
+  const out = state.hideLabeled ? labeledHere : 0; // photos hidden by "Hide labeled"
+  const hb = $('#hideLabeled');
+  hb.hidden = !labeledHere;
+  hb.textContent = state.hideLabeled ? `Show labeled (${labeledHere})` : 'Hide labeled';
+  $('#allHidden').hidden = !(state.files.length && out === state.files.length);
+  $('#folderCount').textContent = `${state.files.length} photo${state.files.length === 1 ? '' : 's'} here${out ? ` (${out} labeled, hidden)` : ''}${sel ? `, ${sel} selected` : ''}${hid ? `. ${hid} other file${hid === 1 ? '' : 's'} not shown` : ''}${bad}`;
   syncPanel();
   syncStaged();
 }
@@ -881,6 +906,7 @@ async function undoLast() {
     if (!window.confirm(`Put ${upTo}${b.moves.length} photos back where they were and restore their old names? (Batch from ${when}${who}.)`)) return;
     const failed = [];
     const lost = []; // deleted since, or this account cannot open them any more: retrying would never work
+    const homeless = []; // the photo is there, but the folder it came from is gone or cannot be opened: same
     let back = 0;
     let notMoved = 0;
     for (const m of b.moves) {
@@ -893,7 +919,8 @@ async function undoLast() {
         await state.be.moveFile(m.id, m.to, m.from, m.oldName);
         back += 1;
       } catch (e) {
-        if (isNoAccess(e)) lost.push(m); else failed.push({ move: m, error: e.message });
+        if (isNoAccess(e)) (e.fileExists ? homeless : lost).push(m);
+        else failed.push({ move: m, error: e.message });
       }
     }
     // Save against a fresh read of the log, so a batch another tab saved meanwhile is kept.
@@ -919,7 +946,12 @@ async function undoLast() {
       text = `Undo finished. ${failed.length} photo${failed.length === 1 ? '' : 's'} could not be moved back: ${shown}${more}. First error: ${failed[0].error}. Press Undo to try those again.`;
     } else {
       text = `Undo finished. ${back} photo${back === 1 ? ' is' : 's are'} back.`;
-      if (notMoved) text += ` ${notMoved} ${notMoved === 1 ? 'was' : 'were'} not where this batch would have put ${notMoved === 1 ? 'it' : 'them'} (the move never happened, or ${notMoved === 1 ? 'it was' : 'they were'} moved again since), so ${notMoved === 1 ? 'it was' : 'they were'} left as ${notMoved === 1 ? 'it is' : 'they are'}.`;
+    }
+    if (notMoved) text += ` ${notMoved} ${notMoved === 1 ? 'was' : 'were'} not where this batch would have put ${notMoved === 1 ? 'it' : 'them'} (the move never happened, or ${notMoved === 1 ? 'it was' : 'they were'} moved again since), so ${notMoved === 1 ? 'it was' : 'they were'} left as ${notMoved === 1 ? 'it is' : 'they are'}.`;
+    if (homeless.length) {
+      const k = homeless.length;
+      const names = homeless.slice(0, 10).map((m) => m.newName).join(', ');
+      text += ` ${k} photo${k === 1 ? '' : 's'} could not go back because the folder ${k === 1 ? 'it' : 'they'} came from is gone, or this Google account cannot open it any more, so ${k === 1 ? 'it stays' : 'they stay'} where the batch put ${k === 1 ? 'it' : 'them'}: ${names}${k > 10 ? ` and ${k - 10} more` : ''}.`;
     }
     if (lost.length) {
       const names = lost.slice(0, 10).map((m) => m.newName).join(', ');
@@ -927,7 +959,8 @@ async function undoLast() {
     }
     if (refreshError) text += ` The list could not refresh: ${refreshError}. Reload the page to see the current folders.`;
     say(text);
-    if (failed.length || lost.length || refreshError) window.alert(text);
+    notice(text); // the status line is for screen readers only; this line above the photos is the one people see
+    if (failed.length || lost.length || homeless.length || notMoved || refreshError) window.alert(text);
   } finally {
     setBusy(false);
     refreshUndo();
@@ -936,6 +969,7 @@ async function undoLast() {
 
 /* ---------- preview: one photo bigger, to tell the rooms apart ---------- */
 let pvIndex = -1;
+const pvFailed = new Set(); // big-picture addresses that would not load (until the page is reloaded)
 
 function openPreview(id) {
   pvIndex = state.files.findIndex((f) => f.id === id);
@@ -949,10 +983,11 @@ function showPreview() {
   if (!f) { if ($('#preview').open) $('#preview').close(); return; }
   const img = $('#pvImg');
   const src = f.big || f.thumb;
-  $('#pvNone').hidden = !!src;
-  img.hidden = !src;
+  const broken = !!src && pvFailed.has(src); // failed before: the same address will not load now either
+  $('#pvNone').hidden = !!src && !broken;
+  img.hidden = !src || broken;
   img.alt = f.name;
-  if (src && img.getAttribute('src') !== src) {
+  if (src && !broken && img.getAttribute('src') !== src) {
     img.classList.add('loading'); // never show the previous photo under this one's name
     img.src = src;
   } else if (!src) img.removeAttribute('src');
@@ -965,14 +1000,22 @@ function showPreview() {
   $('#pvTag').hidden = !s;
   $('#pvTag').textContent = s ? labelOf(s.a) : '';
   $('#pvSelect').setAttribute('aria-pressed', String(state.selected.has(f.id)));
-  $('#pvPos').textContent = `${pvIndex + 1} of ${state.files.length}`;
-  $('#pvPrev').disabled = pvIndex <= 0;
-  $('#pvNext').disabled = pvIndex >= state.files.length - 1;
+  const shown = state.files.filter((x) => shownHere(x.id));
+  const at = shown.indexOf(f);
+  $('#pvPos').textContent = at >= 0 ? `${at + 1} of ${shown.length}` : `${pvIndex + 1} of ${state.files.length}`;
+  $('#pvPrev').disabled = pvNeighbor(-1) < 0;
+  $('#pvNext').disabled = pvNeighbor(1) < 0;
+}
+
+// The next photo in direction d (-1 or 1) that is shown in the grid, or -1.
+function pvNeighbor(d) {
+  for (let i = pvIndex + d; i >= 0 && i < state.files.length; i += d) if (shownHere(state.files[i].id)) return i;
+  return -1;
 }
 
 function stepPreview(d) {
-  const next = pvIndex + d;
-  if (next < 0 || next >= state.files.length) return;
+  const next = pvNeighbor(d);
+  if (next < 0) return;
   pvIndex = next;
   showPreview();
   // At the first or last photo the button just used turns off; keep focus inside the preview so the arrows still work.
@@ -990,8 +1033,8 @@ function wire() {
     const el = e.target.closest('.photo');
     if (!el) return;
     const id = el.dataset.id;
-    if (e.shiftKey && state.anchor) {
-      const ids = state.files.map((f) => f.id);
+    const ids = state.files.map((f) => f.id).filter(shownHere);
+    if (e.shiftKey && state.anchor && ids.includes(state.anchor)) {
       const [a, b] = [ids.indexOf(state.anchor), ids.indexOf(id)].sort((x, y) => x - y);
       ids.slice(a, b + 1).forEach((i) => state.selected.add(i));
     } else {
@@ -1002,9 +1045,16 @@ function wire() {
   });
 
   $('#selAll').addEventListener('click', () => {
-    const open = state.files.filter((f) => !state.staged.has(f.id));
-    (open.length ? open : state.files).forEach((f) => state.selected.add(f.id));
+    const visible = state.files.filter((f) => shownHere(f.id));
+    const open = visible.filter((f) => !state.staged.has(f.id));
+    (open.length ? open : visible).forEach((f) => state.selected.add(f.id));
     refreshSelection();
+  });
+  $('#hideLabeled').addEventListener('click', () => {
+    state.hideLabeled = !state.hideLabeled;
+    if (state.hideLabeled) state.files.forEach((f) => { if (state.staged.has(f.id)) state.selected.delete(f.id); });
+    refreshSelection();
+    say(state.hideLabeled ? 'Labeled photos are hidden.' : 'Labeled photos are shown again.');
   });
   $('#selNone').addEventListener('click', () => { state.selected.clear(); refreshSelection(); });
   document.addEventListener('keydown', (e) => {
@@ -1127,6 +1177,7 @@ function wire() {
   // A big preview Drive will not serve: say so instead of a broken image.
   $('#pvImg').addEventListener('error', () => {
     if (!$('#pvImg').getAttribute('src')) return;
+    pvFailed.add($('#pvImg').getAttribute('src'));
     $('#pvImg').classList.remove('loading');
     $('#pvImg').hidden = true;
     $('#pvNone').hidden = false;

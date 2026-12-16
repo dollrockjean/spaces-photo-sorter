@@ -82,7 +82,11 @@ export function createMockBackend() {
     async moveFile(id, fromParent, toParent, newName) {
       await delay(20);
       const n = nodes.get(id);
-      if (!n || n.parent !== fromParent) throw new Error('Google Drive said: File not found.');
+      const notFound = (what) => Object.assign(new Error(`Google Drive said: File not found: ${what}.`), { status: 404, reason: 'notFound' });
+      if (!n) throw notFound(id);
+      if (n.parent !== fromParent) throw new Error('Google Drive said: File not found.');
+      // Like Drive: a destination folder that is gone is refused, and the photo is still where it was.
+      if (!nodes.get(toParent)?.folder) throw Object.assign(notFound(toParent), { fileExists: true });
       n.parent = toParent;
       n.name = newName;
     },

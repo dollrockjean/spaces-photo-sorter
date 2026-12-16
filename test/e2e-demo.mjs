@@ -1,12 +1,13 @@
 // Headless end-to-end test of the demo mode (?demo=1). Uses the in-memory fake Drive only.
 // Run: npm run test:e2e   (needs Microsoft Edge installed; no browser download, no visible window)
+//      npm run test:e2e:webkit   (Safari's engine: Playwright's WebKit, the installed one if any; still headless)
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { chromium } from 'playwright-core';
+import { chromium, webkit } from 'playwright-core';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MIME = {
@@ -45,7 +46,7 @@ before(async () => {
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   origin = `http://127.0.0.1:${server.address().port}`;
 
-  browser = await chromium.launch({ channel: 'msedge', headless: true, args: ['--mute-audio', '--disable-gpu'] });
+  browser = await launchBrowser();
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, reducedMotion: 'reduce' /* the Move button pulses on purpose; this stops it so clicks land */ });
   page = await ctx.newPage();
   page.on('console', (m) => { if (m.type() === 'error') problems.push(`console: ${m.text()}`); });
@@ -59,6 +60,23 @@ after(async () => {
   await browser?.close();
   await new Promise((r) => (server ? server.close(r) : r()));
 });
+
+// E2E_BROWSER=webkit runs the same tests in Safari's engine. Playwright's own WebKit build is used; when the exact
+// build this Playwright version wants is not downloaded, the newest one already in the Playwright folder is used.
+async function launchBrowser() {
+  if (process.env.E2E_BROWSER !== 'webkit') {
+    return chromium.launch({ channel: 'msedge', headless: true, args: ['--mute-audio', '--disable-gpu'] });
+  }
+  let executablePath;
+  if (!fs.existsSync(webkit.executablePath())) {
+    const dir = process.env.PLAYWRIGHT_BROWSERS_PATH || path.join(process.env.LOCALAPPDATA || '', 'ms-playwright');
+    const builds = fs.existsSync(dir) ? fs.readdirSync(dir).filter((d) => /^webkit-\d+$/.test(d)).sort((a, b) => b.slice(7) - a.slice(7)) : [];
+    const exe = builds.map((d) => path.join(dir, d, 'Playwright.exe')).find((f) => fs.existsSync(f));
+    if (!exe) throw new Error('No WebKit found: run "npx playwright-core install webkit" once.');
+    executablePath = exe;
+  }
+  return webkit.launch({ headless: true, executablePath });
+}
 
 /* ---------- helpers ---------- */
 const reEsc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -1433,8 +1451,10 @@ test('P-h) focus stays inside the preview at both ends, and the arrows keep work
     await p.locator('#preview').waitFor({ state: 'visible' });
     await p.click('#pvNext');
     await p.waitForFunction(() => document.querySelector('#pvPos').textContent === '19 of 19');
-    const inside = () => p.evaluate(() => ({ id: document.activeElement?.id, inDialog: document.querySelector('#preview').contains(document.activeElement) }));
-    assert.deepEqual(await inside(), { id: 'pvPrev', inDialog: true });
+    // Chromium focuses a clicked button, so focus moves to the other arrow; Safari never focuses clicked buttons, so
+    // focus stays on the preview itself. Either way it must stay inside the preview, on nothing switched off.
+    const inside = () => p.evaluate(() => ({ inDialog: document.querySelector('#preview').contains(document.activeElement), off: !!document.activeElement?.disabled }));
+    assert.deepEqual(await inside(), { inDialog: true, off: false });
     await p.keyboard.press('ArrowLeft');
     await p.waitForFunction(() => document.querySelector('#pvPos').textContent === '18 of 19');
     await p.locator('#preview').evaluate((d) => d.close());
@@ -1442,7 +1462,9 @@ test('P-h) focus stays inside the preview at both ends, and the arrows keep work
     await p.locator('#preview').waitFor({ state: 'visible' });
     await p.click('#pvPrev');
     await p.waitForFunction(() => document.querySelector('#pvPos').textContent === '1 of 19');
-    assert.deepEqual(await inside(), { id: 'pvNext', inDialog: true });
+    assert.deepEqual(await inside(), { inDialog: true, off: false });
+    await p.keyboard.press('ArrowRight');
+    await p.waitForFunction(() => document.querySelector('#pvPos').textContent === '2 of 19');
     reportIf(h.errs);
   } finally {
     await h.ctx.close();
@@ -1656,6 +1678,657 @@ test('sign-in renewal is asked for while the click still allows a Google window,
     await p.click('#undoBtn');
     await p.waitForFunction(() => document.querySelector('#status').textContent.startsWith('Undo finished'));
     assert.deepEqual(await p.evaluate(() => window.__readyCalls), ['click', 'click', 'click', 'click'], 'and Undo');
+    // Back and Forward only replay a folder that was already opened; they never ask Google.
+    await p.goBack();
+    await p.waitForFunction(() => document.querySelector('#crumbs button[aria-current="page"]')?.textContent === 'Pictures To Sort');
+    await p.locator('#grid .pickgrid').waitFor();
+    assert.deepEqual(await p.evaluate(() => window.__readyCalls), ['click', 'click', 'click', 'click'], 'Back does not ask Google');
+    reportIf(h.errs);
+  } finally {
+    await h.ctx.close();
+  }
+});
+
+/* ---------- round 3: failure paths, Back/Forward edges, Undo edges ---------- */
+const SORTED_LEAF = 'Sorted (Website Ready)';
+// Make moveFile refuse for one photo, with the given error fields.
+const refuseMove = (p, id, fields, message) => p.evaluate(([i, f, m]) => {
+  const be = window.__sorter.state.be;
+  const o = be.moveFile.bind(be);
+  be.moveFile = async (...x) => { if (x[0] === i) throw Object.assign(new Error(m), f); return o(...x); };
+}, [id, fields, message]);
+// Press Move in the open review and wait until the move has ended, whatever the result (h.apply only waits for "Done.").
+async function applyEnded(p) {
+  await p.click('#rvApply');
+  await p.waitForFunction(() => { const b = document.querySelector('#rvCancel'); return !b.hidden && b.textContent === 'Close'; });
+}
+// Label more selected photos into another room (after h.label has chosen client and type).
+async function labelMore(h, names, folder, total) {
+  for (const n of names) await h.tile(n).click();
+  await h.p.click(`[data-folder="${folder}"]`);
+  await h.p.waitForFunction((t) => document.querySelector('#stagedText').textContent.startsWith(`${t} photo`), total);
+}
+const recordDialogs = (p) => p.evaluate(() => {
+  window.__alerts = [];
+  window.__confirms = [];
+  window.alert = (m) => { window.__alerts.push(String(m)); };
+  window.confirm = (m) => { window.__confirms.push(String(m)); return true; };
+});
+const logOf = (p) => p.evaluate(() => JSON.parse(localStorage.getItem('sdh-sorter-log') || 'null'));
+const crumbNow = async (p) => (await p.locator('#crumbs button[aria-current="page"]').innerText()).trim();
+
+test('E1) one photo Drive refuses for sure: the rest move, the refused one stays labeled, no "may have moved"', { timeout: 60000 }, async () => {
+  const h = await fresh();
+  const p = h.p;
+  try {
+    await h.open();
+    await h.patrick();
+    const names = ['IMG_4001.jpg', 'IMG_4002.jpg', 'IMG_4003.jpg'];
+    const ids = await Promise.all(names.map(h.idOf));
+    await h.label(names);
+    await h.review();
+    await refuseMove(p, ids[1], { status: 403, reason: 'forbidden' }, 'Google Drive said: No access');
+    await applyEnded(p);
+    const text = await p.locator('#rvProgress').innerText();
+    assert.match(text, /^2 moved\. 1 did not move: IMG_4002\.jpg \(Google Drive said: No access\)\. Those photos are still labeled, so you can try again\.$/);
+    assert.doesNotMatch(text, /may have moved/);
+    assert.deepEqual(await h.where(ids[1]), { name: 'IMG_4002.jpg', dir: PATRICK });
+    assert.equal((await h.where(ids[0])).dir, KITCHEN);
+    assert.equal((await h.where(ids[2])).dir, KITCHEN);
+    assert.equal(await h.tile('IMG_4002.jpg').count(), 1, 'the refused photo is still in the grid');
+    assert.match(await p.locator('#stagedText').innerText(), /^1 photo labeled but NOT moved yet/);
+    assert.equal(await p.locator('#undoBtn').innerText(), 'Undo last batch (2)');
+    reportIf(h.errs);
+  } finally {
+    await h.ctx.close();
+  }
+});
+
+test('E2) a folder that cannot be created stops the whole move before any photo moves, and keeps every label', { timeout: 60000 }, async () => {
+  const h = await fresh();
+  const p = h.p;
+  try {
+    await h.open();
+    await h.patrick();
+    const names = ['IMG_4001.jpg', 'IMG_4002.jpg', 'IMG_4003.jpg'];
+    const ids = await Promise.all(names.map(h.idOf));
+    await h.label([names[0]]); // Kitchen (exists)
+    await labelMore(h, [names[1]], 'Bedrooms', 2); // new folder
+    await labelMore(h, [names[2]], 'Mudroom', 3); // new folder, the one that will fail
+    await h.review();
+    await p.evaluate(() => {
+      const be = window.__sorter.state.be;
+      const o = be.ensureFolder.bind(be);
+      be.ensureFolder = async (parent, name) => { if (name === 'Mudroom') throw new Error('Google Drive said: Backend Error'); return o(parent, name); };
+    });
+    await applyEnded(p);
+    // Folders are all made before the first photo moves, so a refusal here leaves every photo where it was.
+    const text = await p.locator('#rvProgress').innerText();
+    assert.equal(text, 'No photos were moved. Google Drive said: Backend Error. Your photos are still labeled, so you can try again.');
+    for (const id of ids) assert.equal((await h.where(id)).dir, PATRICK);
+    assert.match(await p.locator('#stagedText').innerText(), /^3 photos labeled but NOT moved yet/);
+    assert.equal(await p.locator('#undoBtn').isDisabled(), true);
+    assert.equal(await p.locator('#signoutBtn').isDisabled(), false);
+    reportIf(h.errs);
+  } finally {
+    await h.ctx.close();
+  }
+});
+
+test('E3) the list failing to refresh after Move, and after Undo, is said out loud and the batch is still undoable', { timeout: 60000 }, async () => {
+  const h = await fresh();
+  const p = h.p;
+  try {
+    await h.open();
+    await h.patrick();
+    const names = ['IMG_4001.jpg', 'IMG_4002.jpg', 'IMG_4003.jpg'];
+    const ids = await Promise.all(names.map(h.idOf));
+    await recordDialogs(p);
+    await h.label(names);
+    await h.review();
+    // Only the client list (read after the move) fails: the number recheck before the move reads other folders.
+    await wrapBe(p, 'listFolder', { id: await h.folderId(SORTED_LEAF), status: 500, message: 'Google Drive said: Backend Error' });
+    await h.apply();
+    const text = await p.locator('#rvProgress').innerText();
+    assert.match(text, /^Done\. 3 photos moved and renamed\. The photos moved, but the list could not refresh: Google Drive said: Backend Error\. Reload the page to see the current folders\.$/);
+    assert.equal(await p.locator('#undoBtn').innerText(), 'Undo last batch (3)');
+    assert.equal(await p.locator('#undoBtn').isEnabled(), true);
+    await p.click('#rvCancel');
+    // Undo with the same failure: the photos go back, and the refresh problem is shown in an alert too.
+    await p.click('#undoBtn');
+    await p.waitForFunction(() => window.__alerts.length >= 1);
+    const alerts = await p.evaluate(() => window.__alerts);
+    assert.match(alerts[0], /^Undo finished\. 3 photos are back\. The list could not refresh: Google Drive said: Backend Error\. Reload the page to see the current folders\.$/);
+    for (const [i, n] of names.entries()) assert.deepEqual(await h.where(ids[i]), { name: n, dir: PATRICK });
+    await undoBtnIs(p, 'Undo last batch');
+    assert.equal(await p.locator('#signoutBtn').isDisabled(), false);
+    reportIf(h.errs);
+  } finally {
+    await h.ctx.close();
+  }
+});
+
+test('E4) a slow folder that answers after a newer click does not draw over the newer folder', { timeout: 60000 }, async () => {
+  const h = await fresh();
+  const p = h.p;
+  try {
+    await h.open();
+    const patrickId = await h.folderId('Patrick (Photos to Sort)');
+    const thumbSrc = await p.evaluate(() => [...window.__sorter.state.be.nodes.values()].find((n) => n.name === 'IMG_4001.jpg').thumb);
+    await p.evaluate(([pid, th]) => {
+      const nodes = window.__sorter.state.be.nodes;
+      nodes.set('slowA', { id: 'slowA', name: 'Slow A', parent: pid, folder: true });
+      nodes.set('fastB', { id: 'fastB', name: 'Fast B', parent: pid, folder: true });
+      nodes.set('onlyA', { id: 'onlyA', name: 'A_ONLY.jpg', parent: 'slowA', mimeType: 'image/jpeg', thumb: th, link: 'https://drive.google.com/' });
+      nodes.set('onlyB', { id: 'onlyB', name: 'B_ONLY.jpg', parent: 'fastB', mimeType: 'image/jpeg', thumb: th, link: 'https://drive.google.com/' });
+      const be = window.__sorter.state.be;
+      const o = be.listFolder.bind(be);
+      be.listFolder = async (id) => {
+        if (id !== 'slowA') return o(id);
+        const r = await o(id);
+        await new Promise((res) => setTimeout(res, 1500));
+        setTimeout(() => { window.__aSettled = true; }, 0); // runs after the page has handled A's answer
+        return r;
+      };
+    }, [patrickId, thumbSrc]);
+    await h.patrick();
+    await p.locator('#subfolders button[data-id="slowA"]').waitFor();
+    await p.evaluate(() => {
+      document.querySelector('#subfolders button[data-id="slowA"]').click();
+      document.querySelector('#subfolders button[data-id="fastB"]').click();
+    });
+    await h.tile('B_ONLY.jpg').waitFor();
+    await p.waitForFunction(() => window.__aSettled === true, null, { timeout: 10000 });
+    assert.equal(await h.tile('A_ONLY.jpg').count(), 0, 'the slow folder did not draw over the newer one');
+    assert.equal(await h.tile('B_ONLY.jpg').count(), 1);
+    assert.equal(await crumbNow(p), 'Fast B');
+    assert.equal(new URL(p.url()).hash, '#f=fastB');
+    assert.match(await p.locator('#folderCount').innerText(), /^1 photo here/);
+    reportIf(h.errs);
+  } finally {
+    await h.ctx.close();
+  }
+});
+
+test('E5a) Back after signing out leaves the sign-in screen alone', { timeout: 60000 }, async () => {
+  const h = await fresh();
+  const p = h.p;
+  try {
+    await h.open();
+    await h.patrick();
+    await p.click('#signoutBtn');
+    await p.locator('#signin').waitFor({ state: 'visible' });
+    await p.goBack();
+    await p.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+    assert.equal(await p.locator('#signin').isVisible(), true);
+    assert.equal(await p.locator('#app').isHidden(), true);
+    assert.equal(await p.locator('#signinError').isHidden(), true);
+    assert.equal(await p.locator('#grid').innerText(), '');
+    reportIf(h.errs);
+  } finally {
+    await h.ctx.close();
+  }
+});
+
+test('E5b) Back to a history entry without a saved path recovers by opening a valid folder', { timeout: 60000 }, async () => {
+  const h = await fresh();
+  const p = h.p;
+  try {
+    await h.open();
+    await h.patrick();
+    await p.evaluate(() => history.replaceState({ cwd: [{}] }, ''));
+    await p.locator('#crumbs button', { hasText: 'Pictures To Sort' }).click();
+    await p.locator('#grid .pickgrid').waitFor();
+    await p.goBack();
+    await p.waitForFunction(() => document.querySelectorAll('#grid .photo').length === 19);
+    assert.equal(await crumbNow(p), 'Patrick (Photos to Sort)');
+    assert.equal(await p.locator('#signinError').isHidden(), true);
+    reportIf(h.errs);
+  } finally {
+    await h.ctx.close();
+  }
+});
+
+test('E5c) Back to an entry without a saved path, with the folder lookup failing: the error shows, nothing is left unhandled', { timeout: 60000 }, async () => {
+  const h = await fresh();
+  const p = h.p;
+  try {
+    await h.open();
+    await h.patrick();
+    const patrickId = await h.folderId('Patrick (Photos to Sort)');
+    await p.evaluate(() => history.replaceState({ cwd: [{}] }, ''));
+    await p.locator('#crumbs button', { hasText: 'Pictures To Sort' }).click();
+    await p.locator('#grid .pickgrid').waitFor();
+    await wrapBe(p, 'folderInfo', { id: patrickId, status: 500, message: 'Google Drive said: Backend Error' });
+    await p.goBack();
+    await p.locator('#grid .empty.error').waitFor();
+    assert.equal(await p.locator('#grid .empty.error').innerText(), 'Google Drive said: Backend Error');
+    assert.equal(await p.locator('#notice').isHidden(), true, 'a lost connection is not "the folder is gone"');
+    reportIf(h.errs);
+  } finally {
+    await h.ctx.close();
+  }
+});
+
+test('E6a) a saved Undo record that is not a list is ignored, and the next batch starts a proper one', { timeout: 60000 }, async () => {
+  const h = await fresh();
+  const p = h.p;
+  try {
+    await h.open();
+    await p.evaluate(() => localStorage.setItem('sdh-sorter-log', '{"a":1}'));
+    await p.reload();
+    await p.locator('#grid .pickgrid').waitFor();
+    assert.equal(await p.locator('#undoBtn').isDisabled(), true);
+    await h.patrick();
+    await moveBatch(h, ['IMG_4001.jpg']);
+    const log = await logOf(p);
+    assert.ok(Array.isArray(log));
+    assert.equal(log.length, 1);
+    assert.equal(await p.locator('#undoBtn').innerText(), 'Undo last batch (1)');
+    assert.equal(await p.locator('#undoBtn').isEnabled(), true);
+    reportIf(h.errs);
+  } finally {
+    await h.ctx.close();
+  }
+});
+
+test('E6b) the Undo record keeps the newest 20 batches, newest first', { timeout: 60000 }, async () => {
+  const h = await fresh();
+  const p = h.p;
+  try {
+    await h.open();
+    await p.evaluate(() => {
+      const old = Array.from({ length: 20 }, (_, i) => ({
+        time: new Date(Date.UTC(2026, 0, 1, 0, i)).toISOString(), user: 'old@example.test',
+        moves: [{ id: `old${i}`, oldName: `A${i}.jpg`, newName: `B${i}.jpg`, from: 'x', to: 'y' }],
+      }));
+      localStorage.setItem('sdh-sorter-log', JSON.stringify(old));
+    });
+    await p.reload();
+    await p.locator('#grid .pickgrid').waitFor();
+    assert.equal(await p.locator('#undoBtn').innerText(), 'Undo last batch (1)');
+    await h.patrick();
+    const id = await h.idOf('IMG_4001.jpg');
+    await moveBatch(h, ['IMG_4001.jpg']);
+    const log = await logOf(p);
+    assert.equal(log.length, 20);
+    assert.equal(log[0].moves[0].id, id, 'the new batch is first');
+    assert.equal(log[1].moves[0].id, 'old0', 'the batch that was first is now second');
+    assert.equal(log[19].moves[0].id, 'old18', 'only the oldest one fell off');
+    reportIf(h.errs);
+  } finally {
+    await h.ctx.close();
+  }
+});
+
+test('E7a) answering No to the Undo question moves nothing and leaves Undo and Sign out usable', { timeout: 60000 }, async () => {
+  const h = await fresh();
+  const p = h.p;
+  try {
+    await h.open();
+    await h.patrick();
+    const ids = await Promise.all(['IMG_4001.jpg', 'IMG_4002.jpg'].map(h.idOf));
+    await moveBatch(h, ['IMG_4001.jpg', 'IMG_4002.jpg']);
+    const before = await Promise.all(ids.map(h.where));
+    const logBefore = await logOf(p);
+    await p.evaluate(() => { window.__confirms = []; window.confirm = (m) => { window.__confirms.push(String(m)); return false; }; });
+    await p.click('#undoBtn');
+    await p.waitForFunction(() => window.__confirms.length === 1 && !document.querySelector('#undoBtn').disabled);
+    assert.match(await p.evaluate(() => window.__confirms[0]), /^Put 2 photos back where they were/);
+    assert.deepEqual(await Promise.all(ids.map(h.where)), before);
+    assert.equal(before[0].dir, KITCHEN);
+    assert.deepEqual(await logOf(p), logBefore);
+    assert.equal(await p.locator('#undoBtn').innerText(), 'Undo last batch (2)');
+    assert.equal(await p.locator('#signoutBtn').isDisabled(), false);
+    reportIf(h.errs);
+  } finally {
+    await h.ctx.close();
+  }
+});
+
+test('E7b) a sign-in that ran out stops Undo with an alert before any question, and keeps the batch', { timeout: 60000 }, async () => {
+  const h = await fresh();
+  const p = h.p;
+  try {
+    await h.open();
+    await h.patrick();
+    const ids = await Promise.all(['IMG_4001.jpg', 'IMG_4002.jpg'].map(h.idOf));
+    await moveBatch(h, ['IMG_4001.jpg', 'IMG_4002.jpg']);
+    const logBefore = await logOf(p);
+    const msg = 'Your Google sign-in ran out. Reload the page and sign in again.';
+    await recordDialogs(p);
+    await p.evaluate((m) => { window.__sorter.state.be.ready = () => Promise.reject(new Error(m)); }, msg);
+    await p.click('#undoBtn');
+    await p.waitForFunction(() => window.__alerts.length === 1 && !document.querySelector('#undoBtn').disabled);
+    assert.deepEqual(await p.evaluate(() => window.__alerts), [msg]);
+    assert.deepEqual(await p.evaluate(() => window.__confirms), [], 'no question was asked');
+    assert.equal((await h.where(ids[0])).dir, KITCHEN);
+    assert.deepEqual(await logOf(p), logBefore);
+    assert.equal(await p.locator('#undoBtn').innerText(), 'Undo last batch (2)');
+    assert.equal(await p.locator('#signoutBtn').isDisabled(), false);
+    reportIf(h.errs);
+  } finally {
+    await h.ctx.close();
+  }
+});
+
+test('E8) a photo renamed by someone else before Move gets the planned name, and Undo restores the name it had right before', { timeout: 60000 }, async () => {
+  const h = await fresh();
+  const p = h.p;
+  try {
+    await h.open();
+    await h.patrick();
+    const id = await h.idOf('IMG_4001.jpg');
+    await h.label(['IMG_4001.jpg']);
+    await p.evaluate((i) => { window.__sorter.state.be.nodes.get(i).name = 'Coworker_Name.jpg'; }, id);
+    await h.review();
+    assert.match(await p.locator('#rvList').innerText(), /Coworker_Name\.jpg[\s\S]*Jachowicz_MainHouse_Kitchen_03\.jpg/);
+    await h.apply();
+    assert.deepEqual(await h.where(id), { name: 'Jachowicz_MainHouse_Kitchen_03.jpg', dir: KITCHEN });
+    await p.click('#rvCancel');
+    await p.click('#undoBtn');
+    await statusIs(p, /^Undo finished\. 1 photo is back\./);
+    assert.deepEqual(await h.where(id), { name: 'Coworker_Name.jpg', dir: PATRICK });
+    reportIf(h.errs);
+  } finally {
+    await h.ctx.close();
+  }
+});
+
+test('E9) a link to a folder twelve levels down opens it', { timeout: 60000 }, async () => {
+  const h = await fresh();
+  const p = h.p;
+  try {
+    await h.open();
+    const patrickId = await h.folderId('Patrick (Photos to Sort)');
+    await p.evaluate((pid) => {
+      const nodes = window.__sorter.state.be.nodes;
+      let parent = pid;
+      for (let i = 1; i <= 12; i += 1) {
+        nodes.set(`deep${i}`, { id: `deep${i}`, name: `Level ${i}`, parent, folder: true });
+        parent = `deep${i}`;
+      }
+    }, patrickId);
+    await p.evaluate(() => { location.hash = '#f=deep12'; });
+    await p.waitForFunction(() => document.querySelector('#crumbs button[aria-current="page"]')?.textContent === 'Level 12');
+    assert.equal(await p.locator('#crumbs button').count(), 15, 'start folder chain plus 12 levels');
+    assert.equal(await p.locator('#notice').isHidden(), true, 'no "could not be opened" notice');
+    assert.equal(await p.locator('#signinError').isHidden(), true);
+    reportIf(h.errs);
+  } finally {
+    await h.ctx.close();
+  }
+});
+
+test('E11) Undo when the folder the photos came from is gone: they stay, are named, and the batch is closed', { timeout: 60000 }, async () => {
+  const h = await fresh();
+  const p = h.p;
+  try {
+    await h.open();
+    const patrickId = await h.folderId('Patrick (Photos to Sort)');
+    const ids = await Promise.all(['IMG_4001.jpg', 'IMG_4002.jpg'].map(h.idOf));
+    await p.evaluate(([pid, moving]) => {
+      const nodes = window.__sorter.state.be.nodes;
+      nodes.set('subGone', { id: 'subGone', name: 'Temp Sub', parent: pid, folder: true });
+      moving.forEach((i) => { nodes.get(i).parent = 'subGone'; });
+    }, [patrickId, ids]);
+    await h.patrick();
+    await p.locator('#subfolders button[data-id="subGone"]').click();
+    await h.tile('IMG_4001.jpg').waitFor();
+    await moveBatch(h, ['IMG_4001.jpg', 'IMG_4002.jpg']);
+    assert.equal((await h.where(ids[0])).dir, KITCHEN);
+    await p.evaluate(() => window.__sorter.state.be.nodes.delete('subGone'));
+    await p.click('#undoBtn');
+    await statusIs(p, /^Undo finished/);
+    await undoBtnIs(p, 'Undo last batch');
+    const text = await p.locator('#notice').innerText();
+    assert.match(text, /2 photos could not go back because the folder they came from is gone, or this Google account cannot open it any more, so they stay where the batch put them: Jachowicz_MainHouse_Kitchen_03\.jpg, Jachowicz_MainHouse_Kitchen_04\.jpg\./);
+    assert.doesNotMatch(text, /deleted since/);
+    assert.ok(h.dialogs.some((m) => /could not go back because the folder/.test(m)), 'an alert was shown');
+    assert.equal((await h.where(ids[0])).dir, KITCHEN);
+    assert.equal((await h.where(ids[1])).dir, KITCHEN);
+    assert.equal((await logOf(p)).length, 0, 'the batch is closed, not kept for a retry that can never work');
+    assert.equal(await p.locator('#undoBtn').isDisabled(), true);
+    reportIf(h.errs);
+  } finally {
+    await h.ctx.close();
+  }
+});
+
+test('E12) Undo with one move refused by a server error and one not where the batch put it says both', { timeout: 60000 }, async () => {
+  const h = await fresh();
+  const p = h.p;
+  try {
+    await h.open();
+    await h.patrick();
+    const patrickId = await h.folderId('Patrick (Photos to Sort)');
+    const [a, b] = await Promise.all(['IMG_4001.jpg', 'IMG_4002.jpg'].map(h.idOf));
+    await moveBatch(h, ['IMG_4001.jpg', 'IMG_4002.jpg']);
+    await p.evaluate(([bid, pid]) => {
+      const log = JSON.parse(localStorage.getItem('sdh-sorter-log'));
+      log[0].moves.find((m) => m.id === bid).maybe = true; // logged as "may have moved"
+      localStorage.setItem('sdh-sorter-log', JSON.stringify(log));
+      window.__sorter.state.be.nodes.get(bid).parent = pid; // ...but it is not where the batch put it
+    }, [b, patrickId]);
+    await wrapBe(p, 'moveFile', { id: a, status: 500, message: 'Backend Error' });
+    await p.click('#undoBtn');
+    await statusIs(p, /^Undo finished/);
+    await undoBtnIs(p, 'Undo last batch (1)');
+    const text = await p.locator('#notice').innerText();
+    assert.match(text, /1 photo could not be moved back: Jachowicz_MainHouse_Kitchen_0\d\.jpg\. First error: Backend Error\./);
+    assert.match(text, /1 was not where this batch would have put it/);
+    assert.ok(h.dialogs.some((m) => /could not be moved back/.test(m) && /was not where this batch would have put it/.test(m)), 'an alert was shown');
+    assert.equal((await h.where(a)).dir, KITCHEN);
+    reportIf(h.errs);
+  } finally {
+    await h.ctx.close();
+  }
+});
+
+test('E13) a normal Undo shows its result above the photos, where people can see it', { timeout: 60000 }, async () => {
+  const h = await fresh();
+  const p = h.p;
+  try {
+    await h.open();
+    await h.patrick();
+    await moveBatch(h, ['IMG_4001.jpg', 'IMG_4002.jpg', 'IMG_4003.jpg']);
+    await p.click('#undoBtn');
+    await statusIs(p, /^Undo finished/);
+    await p.waitForFunction(() => !document.querySelector('#notice').hidden);
+    assert.equal(await p.locator('#notice').isVisible(), true);
+    assert.match(await p.locator('#notice').innerText(), /^Undo finished\. 3 photos are back\.$/);
+    reportIf(h.errs);
+  } finally {
+    await h.ctx.close();
+  }
+});
+
+test('E14a) the Sign in button says Signing in and is off while it works, and is back after Sign out', { timeout: 60000 }, async () => {
+  const h = await fresh();
+  const p = h.p;
+  try {
+    await h.open();
+    await p.click('#signoutBtn');
+    await p.locator('#signin').waitFor({ state: 'visible' });
+    const during = await p.evaluate(() => {
+      const b = document.querySelector('#signinBtn');
+      b.click();
+      return { disabled: b.disabled, text: b.textContent };
+    });
+    assert.deepEqual(during, { disabled: true, text: 'Signing in…' });
+    await p.locator('#app').waitFor({ state: 'visible' });
+    await p.locator('#grid .pickgrid, #grid .photo').first().waitFor();
+    await p.click('#signoutBtn');
+    await p.locator('#signin').waitFor({ state: 'visible' });
+    assert.equal(await p.locator('#signinBtn').innerText(), 'Sign in with Google');
+    assert.equal(await p.locator('#signinBtn').isEnabled(), true);
+    reportIf(h.errs);
+  } finally {
+    await h.ctx.close();
+  }
+});
+
+test('E14b) a sign-in that fails shows its error and gives the button back', { timeout: 60000 }, async () => {
+  const mockSrc = fs.readFileSync(path.join(ROOT, 'mock.js'), 'utf8');
+  const needle = 'async listFolder(id) {';
+  assert.ok(mockSrc.includes(needle));
+  const patched = mockSrc.replace(needle, "async listFolder(id) { if (id === config.SORTED_FOLDER_ID) { const e = new Error('Google Drive said: File not found: x.'); e.status = 404; throw e; }");
+  const h = await fresh({
+    setup: (p) => p.route(/\/mock\.js$/, (r) => r.fulfill({ status: 200, contentType: 'text/javascript; charset=utf-8', body: patched })),
+  });
+  const p = h.p;
+  try {
+    await p.goto(`${origin}/index.html?demo=1`);
+    await p.locator('#signinError').waitFor({ state: 'visible' });
+    assert.match(await p.locator('#signinError').innerText(), /cannot open the SDH Project Photos folders/);
+    assert.equal(await p.locator('#signinBtn').innerText(), 'Sign in with Google');
+    assert.equal(await p.locator('#signinBtn').isEnabled(), true);
+    assert.equal(await p.locator('#app').isHidden(), true);
+    // clicking again tries again (and fails the same way) instead of being stuck
+    await p.evaluate(() => { document.querySelector('#signinError').hidden = true; });
+    await p.click('#signinBtn');
+    await p.locator('#signinError').waitFor({ state: 'visible' });
+    assert.equal(await p.locator('#signinBtn').isEnabled(), true);
+  } finally {
+    await h.ctx.close();
+  }
+});
+
+test('E15) a preview picture that failed stays a message after Select, and when stepping away and back', { timeout: 60000 }, async () => {
+  const h = await fresh();
+  const p = h.p;
+  try {
+    await h.open();
+    const id = await h.idOf('IMG_4005.jpg');
+    await p.evaluate((i) => { window.__sorter.state.be.nodes.get(i).thumb = '/no-such-big.png'; }, id);
+    await h.patrick();
+    await zoomOf(h, 'IMG_4005.jpg').click();
+    await p.locator('#preview').waitFor({ state: 'visible' });
+    await p.locator('#pvNone').waitFor({ state: 'visible' });
+    assert.equal(await p.locator('#pvImg').isHidden(), true);
+    await p.click('#pvSelect');
+    await p.waitForFunction(() => document.querySelector('#pvSelect').getAttribute('aria-pressed') === 'true');
+    assert.equal(await p.locator('#pvNone').isVisible(), true, 'still the message after Select');
+    assert.equal(await p.locator('#pvImg').isHidden(), true, 'no broken image after Select');
+    await p.click('#pvNext');
+    await p.waitForFunction(() => document.querySelector('#pvName').textContent === 'IMG_4006.jpg');
+    assert.equal(await p.locator('#pvNone').isHidden(), true);
+    await p.click('#pvPrev');
+    await p.waitForFunction(() => document.querySelector('#pvName').textContent === 'IMG_4005.jpg');
+    assert.equal(await p.locator('#pvNone').isVisible(), true, 'still the message after stepping back');
+    assert.equal(await p.locator('#pvImg').isHidden(), true, 'no broken image after stepping back');
+    reportIf(noLoadNoise(h.errs));
+  } finally {
+    await h.ctx.close();
+  }
+});
+
+/* ---------- Hide labeled ---------- */
+const shownTiles = (p) => p.locator('#grid .tile:not([hidden]) .photo');
+const selectedLabeled = (p) => p.evaluate(() => [...window.__sorter.state.selected].filter((id) => window.__sorter.state.staged.has(id)).length);
+
+test('H1) Hide labeled takes labeled photos out of the grid; Select all and Shift ranges never pick them; Show labeled brings them back', { timeout: 60000 }, async () => {
+  const h = await fresh();
+  const p = h.p;
+  try {
+    await h.open();
+    await h.patrick();
+    assert.ok(await p.locator('#hideLabeled').isHidden(), 'no button while nothing here is labeled');
+    await h.label(['IMG_4002.jpg', 'IMG_4003.jpg', 'IMG_4004.jpg']);
+    assert.equal(await p.locator('#hideLabeled').innerText(), 'Hide labeled');
+    await p.click('#hideLabeled');
+    assert.equal(await p.locator('#hideLabeled').innerText(), 'Show labeled (3)');
+    assert.equal(await shownTiles(p).count(), 16);
+    for (const n of ['IMG_4002.jpg', 'IMG_4003.jpg', 'IMG_4004.jpg']) assert.ok(await h.tile(n).isHidden(), `${n} hidden`);
+    assert.match(await p.locator('#folderCount').innerText(), /^19 photos here \(3 labeled, hidden\)/);
+    // A Shift range from IMG_4001 to IMG_4005 spans the three hidden photos: only the two shown ones are picked.
+    await h.tile('IMG_4001.jpg').click();
+    await h.tile('IMG_4005.jpg').click({ modifiers: ['Shift'] });
+    assert.equal(await p.evaluate(() => window.__sorter.state.selected.size), 2);
+    assert.equal(await selectedLabeled(p), 0);
+    await p.click('#selNone');
+    await p.click('#selAll');
+    assert.equal(await p.evaluate(() => window.__sorter.state.selected.size), 16);
+    assert.equal(await selectedLabeled(p), 0);
+    await p.click('#selNone');
+    await p.click('#hideLabeled');
+    assert.equal(await p.locator('#hideLabeled').innerText(), 'Hide labeled');
+    assert.equal(await shownTiles(p).count(), 19);
+    assert.match(await p.locator('#folderCount').innerText(), /^19 photos here/);
+    assert.doesNotMatch(await p.locator('#folderCount').innerText(), /hidden/);
+    reportIf(h.errs);
+  } finally {
+    await h.ctx.close();
+  }
+});
+
+test('H2) turning Hide labeled on drops labeled photos from the selection, and photos labeled while it is on leave the grid at once', { timeout: 60000 }, async () => {
+  const h = await fresh();
+  const p = h.p;
+  try {
+    await h.open();
+    await h.patrick();
+    await h.label(['IMG_4001.jpg']);
+    // Select a labeled photo (to relabel it) and an unlabeled one, then hide labeled: only the shown one stays selected.
+    await h.tile('IMG_4001.jpg').click();
+    await h.tile('IMG_4006.jpg').click();
+    await p.click('#hideLabeled');
+    assert.deepEqual(await p.evaluate(() => [...window.__sorter.state.selected]), [await h.idOf('IMG_4006.jpg')]);
+    assert.equal(await selectedLabeled(p), 0);
+    // Label IMG_4006 while hiding: it disappears, and the button counts it.
+    await p.click('[data-folder="Kitchen"]');
+    await p.waitForFunction(() => document.querySelector('#hideLabeled').textContent === 'Show labeled (2)');
+    assert.ok(await h.tile('IMG_4006.jpg').isHidden());
+    assert.equal(await shownTiles(p).count(), 17);
+    reportIf(h.errs);
+  } finally {
+    await h.ctx.close();
+  }
+});
+
+test('H3) the preview arrows skip hidden photos and count only the shown ones', { timeout: 60000 }, async () => {
+  const h = await fresh();
+  const p = h.p;
+  try {
+    await h.open();
+    await h.patrick();
+    await h.label(['IMG_4002.jpg', 'IMG_4003.jpg']);
+    await p.click('#hideLabeled');
+    await p.locator(`[data-zoom="${await h.idOf('IMG_4001.jpg')}"]`).click();
+    await p.locator('#preview').waitFor({ state: 'visible' });
+    assert.equal(await p.locator('#pvPos').innerText(), '1 of 17');
+    assert.ok(await p.locator('#pvPrev').isDisabled());
+    await p.keyboard.press('ArrowRight');
+    await p.waitForFunction(() => document.querySelector('#pvName').textContent === 'IMG_4004.jpg');
+    assert.equal(await p.locator('#pvPos').innerText(), '2 of 17');
+    await p.keyboard.press('ArrowLeft');
+    await p.waitForFunction(() => document.querySelector('#pvName').textContent === 'IMG_4001.jpg');
+    reportIf(h.errs);
+  } finally {
+    await h.ctx.close();
+  }
+});
+
+test('H4) when every photo here is labeled and hidden, the page says so; sign out turns hiding off', { timeout: 60000 }, async () => {
+  const h = await fresh();
+  const p = h.p;
+  try {
+    await h.open();
+    await h.patrick();
+    await p.click('#selAll');
+    await p.waitForFunction(() => document.querySelector('#count').textContent.startsWith('19 photo'));
+    await p.click('[data-mode="finished"]');
+    await p.selectOption('#clientSel', { label: JACH });
+    await p.click('[data-type="Main House"]');
+    await p.click('[data-folder="Kitchen"]');
+    await p.click('#hideLabeled');
+    await p.locator('#allHidden').waitFor({ state: 'visible' });
+    assert.equal(await shownTiles(p).count(), 0);
+    await p.click('#selAll'); // nothing is shown, so nothing may be picked
+    assert.equal(await p.evaluate(() => window.__sorter.state.selected.size), 0);
+    await p.click('#signoutBtn');
+    await p.locator('#signin').waitFor({ state: 'visible' });
+    assert.equal(await p.evaluate(() => window.__sorter.state.hideLabeled), false);
     reportIf(h.errs);
   } finally {
     await h.ctx.close();

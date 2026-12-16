@@ -8,15 +8,33 @@ const COMMON = 'supportsAllDrives=true&includeItemsFromAllDrives=true';
 
 const q = (s) => s.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
 
-function loadGis() {
+const GIS_TIMEOUT_MS = 20000; // Google's sign-in script
+let gisLoading = null; // one load at a time; cleared on failure so the next click tries again
+
+export function loadGis(timeoutMs = GIS_TIMEOUT_MS) {
   if (window.google?.accounts?.oauth2) return Promise.resolve();
-  return new Promise((resolve, reject) => {
+  if (gisLoading) return gisLoading;
+  gisLoading = new Promise((resolve, reject) => {
     const s = document.createElement('script');
+    const fail = (msg) => {
+      clearTimeout(timer);
+      gisLoading = null;
+      reject(new Error(msg));
+    };
+    const timer = setTimeout(() => fail('Google sign-in did not load. Check the internet connection, then click Sign in again.'), timeoutMs);
     s.src = 'https://accounts.google.com/gsi/client';
-    s.onload = resolve;
-    s.onerror = () => reject(new Error('Could not load Google sign-in. Check the internet connection.'));
+    s.async = true;
+    s.onload = () => { clearTimeout(timer); resolve(); };
+    s.onerror = () => fail('Could not load Google sign-in. Check the internet connection, then click Sign in again.');
     document.head.appendChild(s);
   });
+  return gisLoading;
+}
+
+// Start loading Google's sign-in script when the page opens, so a click on Sign in can open Google's window at once
+// (a browser may block that window when the click had to wait on the network first). Errors show on the click.
+export function preloadSignIn() {
+  loadGis().catch(() => {});
 }
 
 // Plain words for Google's sign-in window errors (see SETUP.md).
@@ -103,9 +121,16 @@ export function createDriveBackend({ fetchFn = (...a) => fetch(...a), sleep = (m
   async function renew() {
     try {
       await requestToken('');
-    } catch {
-      const err = new Error('Your Google sign-in ran out. Reload the page and sign in again.');
+    } catch (e) {
+      // Say what actually stopped the renewal when it is something the person can fix without reloading.
+      const why = {
+        popup_failed_to_open: 'Google blocked its sign-in window. Allow pop-ups for this page, then try again.',
+        popup_closed: 'The Google sign-in window was closed before it finished. Try again, and finish signing in there.',
+        no_drive_box: NO_DRIVE_BOX.replace('Click Sign in again', 'Try again'),
+      }[e?.kind];
+      const err = new Error(why ? `Your Google sign-in needs renewing. ${why}` : 'Your Google sign-in ran out. Reload the page and sign in again.');
       err.auth = true; // callers must not try more Drive calls with this sign-in
+      err.cause = e;
       throw err;
     }
   }
@@ -181,14 +206,19 @@ export function createDriveBackend({ fetchFn = (...a) => fetch(...a), sleep = (m
         callback: (resp) => {
           if (mine !== gen) return; // a late answer from before sign-out or a newer sign-in
           if (resp.error) pending?.reject(new Error(callbackMessage(resp)));
-          else if (missingDriveAccess(resp)) pending?.reject(new Error(NO_DRIVE_BOX));
+          else if (missingDriveAccess(resp)) pending?.reject(Object.assign(new Error(NO_DRIVE_BOX), { kind: 'no_drive_box' }));
           else {
             token = resp.access_token;
             expiresAt = Date.now() + (Number(resp.expires_in) || 3600) * 1000;
             pending?.resolve();
           }
         },
-        error_callback: (err) => { if (mine === gen) pending?.reject(new Error(signInMessage(err))); },
+        error_callback: (err) => {
+          if (mine !== gen) return;
+          const e = new Error(signInMessage(err));
+          e.kind = err?.type || ''; // popup_failed_to_open, popup_closed...
+          pending?.reject(e);
+        },
       });
       await requestToken('select_account');
       const about = await api('/about?fields=user(emailAddress)');
@@ -288,6 +318,7 @@ export function createDriveBackend({ fetchFn = (...a) => fetch(...a), sleep = (m
           throw e;
         }
         if (now?.parents?.includes(toParent) && now.name === newName) return;
+        e.fileExists = true; // the photo is there, so a refusal was about a folder (gone, or not shared)
         throw e;
       }
     },

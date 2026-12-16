@@ -46,7 +46,7 @@ Add the new address (scheme and host only, no path) as another Authorized JavaSc
 | This Google account (...) cannot open the SDH Project Photos folders | The account is signed in but the folders are not shared with it (often the wrong Google account) | Sign out, sign in with the account the folder is shared with, or share SDH Project Photos with that account |
 | Google Drive said: ... | Drive refused a request (a limit was hit, or something else went wrong) | Try again; check the person can open SDH Project Photos in Drive |
 
-Sign-in lasts about an hour per tab. Clicking a folder, "Move these photos now", Move or Undo near the end of that hour renews it first (Google may flash its window). If it still runs out, the page says so: reload and sign in again. Labels not moved yet are kept through the reload. While the app is unverified, Google also asks each person to sign in again about once a week.
+Sign-in lasts about an hour per tab. Clicking a folder, "Move these photos now", Move or Undo near the end of that hour renews it first (Google may flash its window). If it still runs out, the page says so: reload and sign in again. If the renewal was stopped by something fixable (pop-ups blocked, Google's window closed, the Drive box unticked), the message says that instead, and trying the click again is enough. Labels not moved yet are kept through the reload. While the app is unverified, Google also asks each person to sign in again about once a week.
 
 Sign out (top right) ends the session in this tab and takes back the page's Drive access, so the next sign-in shows Google's consent screen again.
 
@@ -55,3 +55,4 @@ Sign out (top right) ends the session in this tab and takes back the page's Driv
 - Demo mode: open the page with `?demo=1`. Fake folders and photos, nothing touches Drive.
 - `npm test`: naming rules, the Drive connection (with a fake Drive), and the sign-in messages.
 - `npm run test:e2e`: the whole demo flow in a hidden Edge window (needs `npm install` once).
+- `npm run test:e2e:webkit`: the same in WebKit, Safari's engine (hidden too; needs Playwright's WebKit, `npx playwright-core install webkit`, if none is on the computer).

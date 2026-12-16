@@ -229,3 +229,54 @@ test('a move that ended in a Drive server error, with the check also failing, st
   assert.equal(err.status, 500);
   assert.equal(err.uncertain, true);
 });
+
+test('a folder create that got a 500 and then shows up on the follow-up lookup is sent once and returns the existing id', async () => {
+  const s500 = () => reply(500, { error: { message: 'Backend Error', errors: [{ reason: 'backendError' }] } });
+  const { be, calls } = fakeDrive([
+    reply(200, { files: [] }), // not there yet
+    s500(), // the one POST
+    reply(200, { files: [{ id: 'K', name: 'Kitchen' }] }), // Drive made it anyway
+  ]);
+  assert.equal(await be.ensureFolder('P', 'Kitchen'), 'K');
+  assert.equal(calls.filter((c) => c.opts.method === 'POST').length, 1);
+  assert.equal(calls.length, 3);
+});
+
+test('a 403 rateLimitExceeded from Drive is retried, then succeeds', async () => {
+  const { be, calls, sleeps } = fakeDrive([
+    reply(403, { error: { message: 'Rate Limit Exceeded', errors: [{ reason: 'rateLimitExceeded' }] } }),
+    reply(200, { files: [{ id: 'a', name: 'IMG_1.jpg', mimeType: 'image/jpeg' }] }),
+  ]);
+  const out = await be.listFolder('F');
+  assert.equal(calls.length, 2);
+  assert.equal(sleeps.length, 1);
+  assert.equal(out.files[0].name, 'IMG_1.jpg');
+});
+
+test('listFolder maps thumbnail sizes and links, and leaves them null when Drive sends none', async () => {
+  const { be } = fakeDrive([reply(200, { files: [
+    { id: 'a', name: 'A.jpg', mimeType: 'image/jpeg', thumbnailLink: 'https://x/y=s220', webViewLink: 'https://drive/a' },
+    { id: 'b', name: 'B.jpg', mimeType: 'image/jpeg' },
+  ] })]);
+  const { files } = await be.listFolder('F');
+  assert.ok(files[0].thumb.endsWith('=s320'));
+  assert.ok(files[0].big.endsWith('=s1600'));
+  assert.equal(files[0].link, 'https://drive/a');
+  assert.equal(files[1].thumb, null);
+  assert.equal(files[1].big, null);
+  assert.equal(files[1].link, null);
+});
+
+test('a refused move whose photo is still in its old folder says the photo exists; if the check 404s too it does not', async () => {
+  const notFound = () => reply(404, { error: { message: 'File not found: TO.', errors: [{ reason: 'notFound' }] } });
+  const a = fakeDrive([notFound(), reply(200, { parents: ['FROM'], name: 'IMG_1.jpg' })]);
+  const e1 = await a.be.moveFile('P1', 'FROM', 'TO', 'New_01.jpg').catch((e) => e);
+  assert.equal(e1.status, 404);
+  assert.equal(e1.fileExists, true);
+  assert.equal(e1.uncertain, undefined);
+  const b = fakeDrive([notFound(), notFound()]);
+  const e2 = await b.be.moveFile('P1', 'FROM', 'TO', 'New_01.jpg').catch((e) => e);
+  assert.equal(e2.status, 404);
+  assert.equal(e2.fileExists, undefined);
+  assert.equal(e2.uncertain, undefined);
+});

@@ -69,7 +69,22 @@ test('a renewal that fails says so in plain words and does not hang', async () =
   fakeGoogle((cfg, n) => (n === 1 ? cfg.callback({ access_token: 'tok1', expires_in: 3600 }) : cfg.error_callback({ type: 'popup_failed_to_open' })));
   const { be } = backend((url) => (url.includes('/about') ? reply(200, { user: { emailAddress: 'a@b.c' } }) : reply(401, { error: { message: 'expired' } })));
   await be.signIn();
-  await assert.rejects(be.listFolder('a'), /sign-in ran out/);
+  // The cause the person can fix is named, not just "reload".
+  await assert.rejects(be.listFolder('a'), (e) => e.auth === true && /needs renewing\. Google blocked its sign-in window\. Allow pop-ups/.test(e.message));
+});
+
+test('a renewal that fails for an unknown reason still says to reload', async () => {
+  fakeGoogle((cfg, n) => (n === 1 ? cfg.callback({ access_token: 'tok1', expires_in: 3600 }) : cfg.error_callback({ type: 'unknown', message: 'boom' })));
+  const { be } = backend((url) => (url.includes('/about') ? reply(200, { user: { emailAddress: 'a@b.c' } }) : reply(401, { error: { message: 'expired' } })));
+  await be.signIn();
+  await assert.rejects(be.listFolder('a'), (e) => e.auth === true && /sign-in ran out\. Reload the page/.test(e.message));
+});
+
+test('a renewal where the Drive box was unticked says to tick it, not to reload', async () => {
+  fakeGoogle((cfg, n) => cfg.callback(n === 1 ? { access_token: 'tok1', expires_in: 3600 } : { access_token: 'tok2', expires_in: 3600, scope: 'email profile' }));
+  const { be } = backend((url) => (url.includes('/about') ? reply(200, { user: { emailAddress: 'a@b.c' } }) : reply(401, { error: { message: 'expired' } })));
+  await be.signIn();
+  await assert.rejects(be.listFolder('a'), (e) => e.auth === true && /needs renewing\. Google sign-in did not give the photo sorter access to Drive\. Try again and tick the box/.test(e.message));
 });
 
 test('a move whose sign-in ran out is not checked with a second Drive call', async () => {
@@ -77,7 +92,7 @@ test('a move whose sign-in ran out is not checked with a second Drive call', asy
   const { be, calls } = backend((url) => (url.includes('/about') ? reply(200, { user: { emailAddress: 'a@b.c' } }) : reply(401, { error: { message: 'expired' } })));
   await be.signIn();
   const before = calls.length;
-  await assert.rejects(be.moveFile('f', 'FROM', 'TO', 'New_01.jpg'), /sign-in ran out/);
+  await assert.rejects(be.moveFile('f', 'FROM', 'TO', 'New_01.jpg'), /needs renewing\. The Google sign-in window was closed/);
   assert.equal(calls.length - before, 1, 'only the move itself was sent');
 });
 
